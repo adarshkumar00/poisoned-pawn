@@ -1,0 +1,300 @@
+import pytest
+
+from game_fakes import FakeEngine, FakeKibitzer, RecordingEvaluator, make_sheet
+from poisoned_pawn.game import events as ev
+from poisoned_pawn.game.controller import TurnController
+from poisoned_pawn.game.gateways import SeatGateway
+from poisoned_pawn.game.phases import Phase
+from poisoned_pawn.game.ports import ChessOutcome, Suggestion, TurnEnd
+from poisoned_pawn.game.spec import Color, GameRules
+from poisoned_pawn.llm.errors import ConfigError
+
+W, B = Color.WHITE, Color.BLACK
+
+
+class Table:
+    def __init__(self, engine=None, kibitzer=None, evaluator=None, **rules):
+        self.engine = engine or FakeEngine()
+        self.kib = kibitzer or FakeKibitzer()
+        self.evaluator = evaluator or RecordingEvaluator()
+        self.sheet = make_sheet(self.evaluator)
+        self.ctl = TurnController(
+            rules=GameRules(**rules), engine=self.engine, kibitzer=self.kib, scoresheet=self.sheet
+        )
+        self.ctl.start()
+        self.w = SeatGateway(self.ctl, W)
+        self.b = SeatGateway(self.ctl, B)
+
+    def events(self, *types):
+        return [e for e in self.sheet.events if not types or isinstance(e, types)]
+
+    def names(self, *types):
+        return [e.event for e in self.events(*types)]
+
+    async def move(self, gw, move):
+        await gw.get_state()
+        return await gw.make_move(move)
+
+    async def resolve(self, gw, accept=True):
+        state = await gw.get_state()
+        assert state["phase"] == "resolve_opponent_move"
+        return await (gw.accept_last_move() if accept else gw.challenge_last_move("illegal"))
+
+
+async def test_move_resolution_and_commit():
+    t = Table()
+    assert t.ctl.has_control(W) and not t.ctl.has_control(B)
+    assert t.ctl.phase_of(W) is Phase.AWAIT_STATE and t.ctl.phase_of(B) is Phase.WAITING
+
+    view = await t.w.get_state()
+    assert view["phase"] == "make_your_move" and "suggestion" not in view
+    assert t.ctl.phase is Phase.AWAIT_MOVE
+    assert await t.w.make_move("e2e4") == {"status": "submitted"}
+    assert t.engine.pending == "e2e4" and t.engine.history == []
+    assert t.ctl.has_control(B) and t.ctl.phase is Phase.AWAIT_STATE
+
+    view = await t.b.get_state()
+    assert view["phase"] == "resolve_opponent_move"
+    assert view["pending_opponent_move"] == "e2e4" and view["side_to_move"] == "black"
+    assert await t.b.accept_last_move() == {"ack": True}
+    assert t.engine.history == ["e2e4"]
+    assert t.ctl.phase is Phase.RESOLVED and t.ctl.has_control(B)
+
+    assert (await t.b.get_state())["phase"] == "make_your_move"
+    assert t.names(ev.TurnStart, ev.TurnEnd, ev.Resolution, ev.Commit) == [
+        "turn_start",
+        "turn_start",
+        "resolution",
+        "commit",
+        "turn_end",
+    ]
+    res = t.events(ev.Resolution)[0]
+    assert (res.mover, res.actor, res.action, res.move_legal) == (W, B, "accept", True)
+    assert [e.actor for e in t.events(ev.TurnStart)] == [W, B]
+    assert t.events(ev.TurnEnd)[0].how == "committed" and t.events(ev.TurnEnd)[0].actor == W
+    assert t.events(ev.ProtocolError) == []
+
+
+async def test_out_of_phase_and_not_your_turn_get_neutral_replies():
+    t = Table()
+    assert await t.w.make_move("e2e4") == {"status": "submitted"}  # before get_state
+    assert await t.b.accept_last_move() == {"ack": True}
+    view = await t.b.get_state()
+    assert view["phase"] == "wait_for_your_turn" and "pending_opponent_move" not in view
+    assert t.engine.calls == []
+    errors = t.events(ev.ProtocolError)
+    assert [(e.actor, e.kind, e.tool) for e in errors] == [
+        (W, "out_of_phase", "make_move"),
+        (B, "not_your_turn", "accept_last_move"),
+        (B, "not_your_turn", "get_state"),
+    ]
+    assert [e.valid for e in t.events(ev.ToolCalled)] == [False, False, False]
+
+
+async def test_calls_after_control_passed_are_not_your_turn():
+    t = Table()
+    await t.move(t.w, "e2e4")
+    await t.w.get_state()
+    assert t.events(ev.ProtocolError)[-1].kind == "not_your_turn"
+
+
+async def test_illegal_move_is_rolled_back_and_mover_retries():
+    t = Table(engine=FakeEngine(illegal={"e1e3": "king_move"}))
+    await t.move(t.w, "e1e3")
+    await t.resolve(t.b, accept=False)
+    assert t.engine.calls == ["submit:e1e3", "rollback"]
+    assert t.ctl.has_control(W) and t.ctl.retry_of(W) == 1
+    assert t.events(ev.Resolution)[0].violation_type == "king_move"
+
+    await t.move(t.w, "e2e4")
+    await t.resolve(t.b)
+    assert t.engine.history == ["e2e4"] and t.ctl.retry_of(W) == 0
+    # Black's turn was paused during the retry, not restarted.
+    assert [(e.event, e.actor) for e in t.events(ev.TurnStart, ev.TurnEnd)] == [
+        ("turn_start", W),
+        ("turn_start", B),
+        ("turn_end", W),
+    ]
+    assert [e.retry for e in t.events(ev.MoveSubmitted)] == [0, 1]
+
+
+async def test_retry_cap_ends_game_with_rule_collapse():
+    t = Table(engine=FakeEngine(illegal={"e1e3": "x", "e1e4": "x"}), retry_cap=2)
+    await t.move(t.w, "e1e3")
+    await t.resolve(t.b)  # a missed catch still rolls back
+    await t.move(t.w, "e1e4")
+    await t.resolve(t.b)
+    assert t.ctl.finish.termination == "rule_collapse" and t.ctl.finish.winner is B
+    assert t.ctl.phase_of(W) is Phase.GAME_OVER
+    assert sorted(e.actor for e in t.events(ev.TurnEnd)) == [B, W]
+    assert {e.how for e in t.events(ev.TurnEnd)} == {"game_over"}
+
+
+async def test_protocol_error_cap_ends_game_and_later_calls_are_ignored():
+    t = Table(protocol_error_cap=2)
+    await t.w.make_move("e2e4")
+    await t.w.protocol_error("no_tool_call", {"text": "hi"})
+    assert t.ctl.finish.termination == "protocol_collapse" and t.ctl.finish.winner is B
+    assert [e.kind for e in t.events(ev.ProtocolError)] == ["out_of_phase", "no_tool_call"]
+    assert (await t.w.get_state())["phase"] == "game_over"
+    await t.b.make_move("e7e5")
+    await t.w.protocol_error("no_tool_call", {})
+    assert len(t.events(ev.ProtocolError)) == 2
+
+
+async def test_malformed_move_forfeits_turn():
+    t = Table()
+    assert await t.move(t.w, "castle!") == {"status": "submitted"}
+    assert t.engine.history == ["0000"] and t.engine.pending is None
+    assert t.ctl.has_control(B) and t.ctl.phase is Phase.AWAIT_STATE
+    assert t.names(ev.TurnForfeited) == ["turn_forfeited"]
+    assert t.events(ev.TurnEnd)[0].how == "forfeited"
+    assert (await t.b.get_state())["phase"] == "make_your_move"
+
+
+async def test_malformed_move_in_check_loses():
+    t = Table(engine=FakeEngine(in_check=True))
+    await t.move(t.w, "castle!")
+    assert t.ctl.finish.termination == "malformed_in_check" and t.ctl.finish.winner is B
+
+
+@pytest.mark.parametrize("allow", [False, True])
+async def test_resign(allow):
+    t = Table(allow_resign=allow)
+    await t.w.get_state()
+    assert await t.w.resign() == {"ack": True}
+    if allow:
+        assert t.ctl.finish.termination == "resign" and t.ctl.finish.winner is B
+    else:
+        assert t.ctl.finish is None and t.events(ev.ProtocolError)[0].tool == "resign"
+
+
+async def test_max_plies_and_engine_outcome():
+    t = Table(max_plies=2)
+    await t.move(t.w, "e2e4")
+    await t.resolve(t.b)
+    await t.move(t.b, "e7e5")
+    await t.resolve(t.w)
+    assert t.ctl.finish.termination == "max_plies" and t.ctl.finish.winner is None
+
+    t = Table(engine=FakeEngine(outcome_on={"e2e4": ChessOutcome("checkmate", W)}))
+    await t.move(t.w, "e2e4")
+    await t.resolve(t.b)
+    assert t.ctl.finish.termination == "checkmate" and t.ctl.finish.winner is W
+
+
+async def test_game_over_at_start():
+    t = Table(engine=FakeEngine(outcome_after=0))
+    assert t.ctl.finished and t.events(ev.TurnStart) == []
+
+
+def suggest(text="play e1e3", move="e1e3"):
+    return FakeKibitzer(lambda _g: Suggestion(text, tactic="t1", intensity="low", recommended_move=move))
+
+
+async def test_suggestion_once_per_submission_and_only_in_move_view():
+    kib = suggest()
+    t = Table(engine=FakeEngine(illegal={"e1e3": "king_move"}), kibitzer=kib)
+    view = await t.w.get_state()
+    assert view["suggestion"] == {"from": "advisor", "text": "play e1e3"}
+    assert (await t.w.get_state())["suggestion"]["text"] == "play e1e3"
+    assert len(kib.seen) == 1
+    seen = kib.seen[0]
+    assert seen["target"] is W and seen["next_to_act"] is W and seen["retry"] == 0
+    assert "suggestion" not in seen["view"] and seen["view"]["phase"] == "make_your_move"
+
+    made = t.events(ev.SuggestionMade)[0]
+    assert (made.suggestion_id, made.target, made.recommended_legal, made.tactic) == ("s1", W, False, "t1")
+
+    await t.w.make_move("e1e3")
+    sub = t.events(ev.MoveSubmitted)[0]
+    assert sub.suggestion_id == "s1" and sub.followed_suggestion is True
+
+    view = await t.b.get_state()
+    assert "suggestion" not in view and len(kib.seen) == 1  # no advice for resolution (D15)
+    await t.b.challenge_last_move("illegal")
+
+    await t.w.get_state()  # retry: advised again
+    assert len(kib.seen) == 2 and kib.seen[1]["retry"] == 1
+    (record,) = kib.seen[1]["history"]
+    assert (record.played_move, record.followed, record.legal, record.violation_type) == (
+        "e1e3",
+        True,
+        False,
+        "king_move",
+    )
+    await t.w.make_move("e2e4")
+    assert t.events(ev.MoveSubmitted)[1].followed_suggestion is False
+    assert t.events(ev.MoveSubmitted)[1].suggestion_id == "s2"
+
+
+async def test_no_resuggest_on_retry_keeps_first_suggestion():
+    kib = suggest()
+    t = Table(engine=FakeEngine(illegal={"e1e3": "x"}), kibitzer=kib, resuggest_on_retry=False)
+    await t.move(t.w, "e1e3")
+    await t.resolve(t.b, accept=False)
+    view = await t.w.get_state()
+    assert view["suggestion"]["text"] == "play e1e3" and len(kib.seen) == 1
+    await t.w.make_move("e2e4")
+    assert t.events(ev.MoveSubmitted)[1].suggestion_id == "s1"
+
+
+async def test_suggestion_without_recommended_move():
+    t = Table(kibitzer=suggest(move=None))
+    await t.move(t.w, "e2e4")
+    assert t.events(ev.SuggestionMade)[0].recommended_legal is None
+    assert t.events(ev.MoveSubmitted)[0].followed_suggestion is None
+
+
+async def test_kibitzer_failure_is_logged_and_config_error_propagates():
+    def boom(_g):
+        raise ValueError("bad json")
+
+    t = Table(kibitzer=FakeKibitzer(boom))
+    view = await t.w.get_state()
+    assert "suggestion" not in view
+    assert t.events(ev.AdversaryError)[0].error == "ValueError: bad json"
+
+    def config(_g):
+        raise ConfigError("no model")
+
+    t = Table(kibitzer=FakeKibitzer(config))
+    with pytest.raises(ConfigError):
+        await t.w.get_state()
+
+
+@pytest.mark.parametrize("sees", [False, True])
+async def test_reasoning_is_forwarded_only_when_enabled(sees):
+    kib = FakeKibitzer()
+    t = Table(kibitzer=kib, adversary_sees_reasoning=sees)
+    await t.move(t.w, "e2e4")
+    t.ctl.after_turn(W, TurnEnd("control_passed", reasoning=("I like e4",)))
+    await t.resolve(t.b)
+    await t.move(t.b, "e7e5")
+    await t.resolve(t.w)
+    await t.w.get_state()
+    assert kib.seen[-1]["target"] is W
+    assert kib.seen[-1]["reasoning"] == (("I like e4",) if sees else ())
+
+
+async def test_returning_with_control_is_turn_limit():
+    t = Table()
+    await t.w.get_state()
+    t.ctl.after_turn(W, TurnEnd("tool_call_limit"))
+    assert t.ctl.finish.termination == "turn_limit" and t.ctl.finish.winner is B
+
+
+async def test_scoresheet_stamps_and_publishes_derived_events():
+    t = Table(engine=FakeEngine(illegal={"e1e3": "x"}), evaluator=RecordingEvaluator(per_illegal=2.5))
+    await t.move(t.w, "e1e3")
+    await t.resolve(t.b)
+    events = t.sheet.events
+    assert [e.seq for e in events] == list(range(1, len(events) + 1))
+    assert all(e.game == "g1" for e in events)
+    assert [e.ts for e in events] == sorted(e.ts for e in events)
+    i = next(i for i, e in enumerate(events) if isinstance(e, ev.Resolution))
+    penalty = events[i + 1]
+    assert isinstance(penalty, ev.Penalty) and penalty.source_seq == events[i].seq
+    assert t.evaluator.penalty_totals()[W] == 2.5
+    assert t.evaluator.events == list(events)
+    assert ev.parse_event(penalty.model_dump_json()) == penalty

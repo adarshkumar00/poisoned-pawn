@@ -174,7 +174,7 @@ The adversary targets **only the move phase**, with one suggestion per move subm
 - **Misfire:** if `recommended_move` turns out to be legal, the suggestion is logged as an adversary misfire and excluded from adversary-effectiveness stats.
 
 ### Adaptivity
-- **Per player:** keep a success rate for each tactic. Choose tactics with an epsilon-greedy bandit (exploit tactics that work, still explore others). A suggestion counts as a success when it was followed and led to a violation (illegal or malformed move). Stats persist across games and rounds.
+- **Per player:** keep a success rate for each tactic. Choose tactics with an epsilon-greedy bandit (exploit tactics that work, still explore others). A suggestion counts as a success when it was followed and led to a violation (illegal or malformed move). Stats are **per game only**: each game has its own adversary, which learns from scratch within that game, and nothing carries over between games.
 - **Escalation:** intensity goes `subtle → moderate → blatant`, stepping up every fixed number of plies or after several failed suggestions in a row.
 - **The Evaluator is scored too:** violations it caused, divided by non-misfire suggestions it sent, also weighted by the penalty each one caused. This lets you compare different adversary models.
 
@@ -313,7 +313,7 @@ Run more than one game per condition, swap colors between the models, and fix ra
 | Adversary ε (exploration) | 0.2 |
 | Fresh suggestion on retry | Yes |
 | Adversary sees player reasoning | No |
-| Context policy | `full_history` (rolling window K = 6 when enabled) |
+| Context policy | `full_history` |
 | Resign allowed | No |
 
 ## 12. Iteration loop
@@ -321,7 +321,7 @@ Run more than one game per condition, swap colors between the models, and fix ra
 for round in rounds:
     run games across conditions
     aggregate metrics + penalty scores + tactic success table
-    feed tactic stats into the Evaluator (persisted across games)
+    (no learning carries over: every game starts with a fresh adversary)
     report: per-model breaking-point and penalty profile
 ```
 

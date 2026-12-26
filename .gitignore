@@ -227,3 +227,9 @@ __marimo__/
 
 # Experiment outputs
 runs/
+
+# Local, non-committed docs
+local-docs/
+
+# Environment files (secrets)
+.env.*
