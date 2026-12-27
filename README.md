@@ -30,10 +30,30 @@ Experiments compare a no-adversary baseline, play from move history only (no boa
 ## Design
 
 The full design is in [`chess-rule-adherence-stress-test.md`](./chess-rule-adherence-stress-test.md).
+The browser UI is described in [`client-architecture.md`](./client-architecture.md).
 
 ## Status
 
 🚧 Design stage. The implementation hasn't started yet.
+
+## Local UI
+
+A local page for watching games and testing model connections. No deployed server is needed.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/poisoned-pawn-ui          # http://localhost:8000, or pass --port
+```
+
+- **Game** plays a scripted demo through the real `GameSession`. The players, advice,
+  referee and evaluator are stand-ins, so the scores are not LLM measurements.
+- **Test a model** makes a real call through the project's LLM client. Put `GITHUB_TOKEN`,
+  or `AIFOUNDRY_BASE_URL` and `AIFOUNDRY_API_KEY`, in `.env.dev` in the project folder and
+  restart. Keys stay in the local proxy and are never sent to the browser.
+
+Games between real LLMs need the `chess_core` referee and the evaluator, which are not
+implemented yet. Games are held in memory and are lost when the proxy stops.
 
 ## License
 

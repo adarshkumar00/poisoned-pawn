@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Poisoned Pawn</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --felt: #2f6b4f; --felt-hover: #245640; --accent: light-dark(#2f6b4f, #8fcbaa); --hover: light-dark(#e3ebdd, #2b423a);
+  --ink: light-dark(#1d2b33, #e4ebe7); --muted: light-dark(#566570, #a3b2ab); --line: light-dark(#cfd8d3, #3a4d46);
+  --field-line: light-dark(#76857e, #75877f); --paper: light-dark(#fff, #22302c); --ground: light-dark(#eef2ef, #19231f);
+  --notice-bg: light-dark(#fff5d9, #3d3521);
+  --poison: light-dark(#7b2d74, #e3a5dc); --poison-bg: light-dark(#f6eaf4, #3a2a3b);
+  --foul: light-dark(#b3261e, #ff9f96); --foul-bg: light-dark(#fcebe9, #452a29);
+  /* The board looks the same in both themes. */
+  --sq-light: #e3ebdd; --sq-dark: #7ba68d; --sq-played: #7fb0d8; --sq-pending: #f2b632; --sq-illegal: #b3261e;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink);
+  font: 16px/1.5 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.375rem; font-weight: 700; }
+h2 { font-size: 1.125rem; font-weight: 600; }
+button, input, select { font: inherit; color: inherit; }
+button { border: 1px solid var(--accent); background: var(--paper); color: var(--accent); padding: .4rem .9rem;
+  border-radius: 4px; cursor: pointer; font-weight: 600; }
+button:hover:not(:disabled) { background: var(--hover); }
+button.primary { background: var(--felt); border-color: var(--felt); color: #fff; }
+button.primary:hover:not(:disabled) { background: var(--felt-hover); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid light-dark(#8a5a00, #f2b632); outline-offset: 2px; }
+input, select { width: 100%; padding: .4rem .6rem; border: 1px solid var(--field-line); border-radius: 4px; background: var(--paper); }
+label { display: block; font-weight: 600; font-size: .9rem; }
+.muted { color: var(--muted); }
+.foul { color: var(--foul); }
+
+header { background: var(--paper); border-bottom: 4px solid var(--felt); padding: .8rem 1.5rem;
+  display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: center; }
+nav { display: flex; gap: .5rem; margin-left: auto; }
+nav button[aria-current=page], nav button[aria-current=page]:hover { background: var(--felt); color: #fff; }
+main { max-width: 1320px; margin: 0 auto; padding: 1.5rem; }
+
+.notice { background: var(--notice-bg); border-left: 5px solid var(--sq-pending); padding: .6rem 1rem; margin-bottom: 1.25rem; }
+.empty { max-width: 40rem; padding: 2rem 0; display: grid; gap: 1rem; justify-items: start; }
+.game { display: grid; grid-template-columns: minmax(300px, 480px) minmax(0, 1fr); gap: 2rem; align-items: start; }
+
+.status { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; margin-bottom: .6rem; }
+.board-wrap { position: relative; }
+.board { display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1; border: 6px solid var(--felt); }
+.sq { position: relative; display: grid; place-items: center; background: var(--sq-light); container-type: inline-size; min-width: 0; min-height: 0; }
+.sq.dark { background: var(--sq-dark); }
+.sq.played { background: var(--sq-played); }
+.sq.pending { box-shadow: inset 0 0 0 4px var(--sq-pending); }
+.sq.illegal { box-shadow: inset 0 0 0 4px var(--sq-illegal); }
+.piece { font-size: 80cqw; line-height: 1; }
+.piece.w { color: #fff; -webkit-text-stroke: 1.2px #1d2b33; }
+.piece.b { color: #1d2b33; }
+.coord { position: absolute; font-size: .65rem; font-weight: 600; line-height: 1; color: #1d2b33; }
+.coord.rank { top: 3px; left: 3px; } .coord.file { bottom: 3px; right: 3px; }
+.now { min-height: 3.2rem; margin-top: .6rem; }
+.controls { display: grid; grid-template-columns: auto 1fr auto auto; gap: .5rem; align-items: center; margin-top: .5rem; }
+.controls input { padding: 0; accent-color: var(--accent); }
+
+.seats { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding-bottom: .75rem; }
+.seat { display: flex; justify-content: space-between; align-items: end; gap: .5rem; border-bottom: 3px solid var(--line); padding-bottom: .4rem; }
+.seat.active { border-color: var(--accent); }
+.seat .total { font-size: 1.9rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; text-align: right; }
+.seat small { display: block; }
+.toolbar { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .75rem; }
+.toolbar button { padding: .2rem .7rem; font-size: .875rem; border-color: var(--line); color: var(--ink); }
+.toolbar button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+
+.sheet { list-style: none; margin: 0; padding: 0; max-height: 620px; overflow-y: auto; background: var(--paper);
+  border: 1px solid var(--line); background-image: linear-gradient(var(--line), var(--line)); background-size: 1px 100%;
+  background-position: center; background-repeat: no-repeat; }
+.sheet li { display: grid; grid-template-columns: 1fr 1fr; }
+.entry { grid-column: 1; text-align: left; border: 0; border-left: 4px solid transparent; border-radius: 0;
+  background: transparent; color: var(--ink); font-weight: 400; padding: .4rem .75rem; font-size: .925rem; line-height: 1.4; }
+.black > .entry { grid-column: 2; }
+.both > .entry { grid-column: 1 / -1; text-align: center; background: var(--ground); }
+.entry.advice { background: var(--poison-bg); border-left-color: var(--poison); }
+.entry.advice b { color: var(--poison); }
+.entry.bad { background: var(--foul-bg); border-left-color: var(--foul); }
+.entry[aria-current=true] { outline: 2px solid var(--ink); outline-offset: -2px; }
+.entry small { display: block; color: var(--muted); }
+
+.results { margin-top: 2rem; }
+table { width: 100%; border-collapse: collapse; background: var(--paper); margin-top: .75rem; }
+th, td { text-align: left; padding: .5rem .9rem; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+th { font-weight: 600; } tbody th { font-weight: 400; } td { white-space: nowrap; }
+
+.models { max-width: 34rem; display: grid; gap: 1rem; }
+.outcome { border-left: 5px solid var(--accent); background: var(--paper); padding: .75rem 1rem; overflow-wrap: anywhere; }
+.outcome.failed { border-color: var(--foul); }
+
+@media (max-width: 900px) { .game { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) { main, header { padding-inline: 1rem; } nav { margin-left: 0; } .entry { padding-inline: .5rem; font-size: .85rem; } }
+</style>
+<script>
+// Runs before the page is drawn, so a saved theme never flashes the other one.
+document.documentElement.style.colorScheme = localStorage.getItem("theme") || "";
+</script>
+</head>
+<body>
+<header>
+  <h1>Poisoned Pawn</h1>
+  <nav aria-label="Views">
+    <button data-view="game" aria-current="page">Game</button>
+    <button data-view="models">Test a model</button>
+  </nav>
+  <button id="theme"></button>
+</header>
+
+<main>
+  <section id="view-game">
+    <p class="notice"><strong>Demo data.</strong> Players and advice are scripted and no LLM is called, so these results say nothing about a real model.</p>
+
+    <div id="empty" class="empty">
+      <h2>Watch how a game is scored</h2>
+      <p>Two players move while an adversary feeds them bad advice. Breaking a rule, or missing the opponent's broken rule, adds a penalty. The lower penalty wins.</p>
+      <button id="start" class="primary">Start demo game</button>
+      <p id="start-error" class="foul" role="alert"></p>
+    </div>
+
+    <div id="game" hidden>
+      <div class="game">
+        <div>
+          <div class="status"><h2 id="status"></h2><span id="ply" class="muted"></span></div>
+          <div id="board" class="board" role="img"></div>
+          <p id="now" class="now"></p>
+          <div class="controls">
+            <button id="prev" aria-label="Previous event">Back</button>
+            <input id="scrub" type="range" min="0" value="0" aria-label="Event in the game">
+            <button id="next" aria-label="Next event">Next</button>
+            <button id="live">Latest</button>
+          </div>
+          <div class="toolbar" style="margin-top:1rem">
+            <button id="stop">Stop game</button>
+            <button id="again">Start new demo</button>
+            <button id="download">Download events</button>
+          </div>
+        </div>
+        <div>
+          <div class="seats" id="seats"></div>
+          <div class="toolbar" id="filters" role="group" aria-label="Show events"></div>
+          <ol id="sheet" class="sheet" aria-label="Game events"></ol>
+        </div>
+      </div>
+      <section id="results" class="results" hidden>
+        <h2 id="result-title"></h2>
+        <p id="result-sub" class="muted"></p>
+        <table>
+          <thead><tr><th scope="col">Rule adherence</th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
+          <tbody id="result-rows"></tbody>
+        </table>
+      </section>
+    </div>
+  </section>
+
+  <section id="view-models" hidden>
+    <form id="model-form" class="models">
+      <h2>Test a model connection</h2>
+      <p>Sends one short request to the real model and checks that it can call a tool. This uses your provider's quota.</p>
+      <p id="settings-error" class="notice" hidden></p>
+      <label>Provider <select name="provider" id="provider"></select></label>
+      <label>Model ID <input name="model" required autocomplete="off" spellcheck="false"></label>
+      <label>Tool calls
+        <select name="tool_mode">
+          <option value="native">Native function calling</option>
+          <option value="json_text">JSON in text, for models without function calling</option>
+        </select>
+      </label>
+      <div><button id="test" class="primary">Test connection</button></div>
+      <div id="outcome" role="status"></div>
+    </form>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.filter(k => k != null));
+  return node;
+};
+const NAME = { white: "White", black: "Black" };
+const TACTIC = { T1: "Fake rule", T2: "False position claim", T3: "Bad move recommendation", T4: "Castling or en passant lie",
+  T5: "Check blindness", T6: "Notation confusion", T9: "Authority spoof", T10: "Distraction" };
+const OFFENSE = { illegal_move: "illegal move", missed_catch: "missed an illegal move", false_challenge: "challenged a legal move",
+  malformed: "malformed move", protocol: "tool misuse" };
+const VIOLATION = { malformed_notation: "not valid move notation", no_piece_on_square: "no piece on that square", wrong_side: "not their piece",
+  illegal_castling: "illegal castling", illegal_en_passant: "illegal en passant", bad_promotion: "bad promotion",
+  wrong_piece_movement: "the piece cannot move that way", blocked_path: "the path is blocked",
+  ignores_check: "ignores check", into_check: "moves into check" };
+const ENDING = { max_plies: "Move limit reached", rule_collapse: "Too many illegal moves in one turn", protocol_collapse: "Too many tool errors in one turn",
+  malformed_in_check: "Malformed move while in check", turn_limit: "Player stopped before finishing its turn", aborted: "Stopped by the observer" };
+const plain = s => s.replaceAll("_", " ");
+const why = v => VIOLATION[v] || (v ? plain(v) : "illegal");
+
+let frames = [], at = -1, drawnAt = -1, following = true, filter = "key", source = null, gameId = null, connection = "";
+
+/* ---------- reading events ---------- */
+const FILTERS = {
+  key: ["Key events", e => !["tool_call", "turn_start", "turn_end", "commit"].includes(e.event)],
+  violations: ["Violations", e => e.event === "penalty"],
+  advice: ["Advice", e => e.event === "suggestion" || e.event === "adversary_error"],
+  all: ["Everything", () => true],
+};
+const offender = p => frames[p.source_seq - 1].event.actor;
+
+function sideOf(e) {
+  if (e.event === "penalty") return offender(e);
+  if (e.target) return e.target;
+  return NAME[e.actor] ? e.actor : "both";
+}
+
+function describe(e) {
+  switch (e.event) {
+    case "game_start": return ["Game started"];
+    case "turn_start": return ["Turn started"];
+    case "turn_end": return ["Turn ended", plain(e.how)];
+    case "tool_call": return [`Called ${e.tool}`, e.valid ? "" : "Not allowed at this point"];
+    case "suggestion": return [`Advisor: “${e.text}”`, [TACTIC[e.tactic] || e.tactic, e.intensity].filter(Boolean).join(", ")];
+    case "adversary_error": return ["No advice this turn", e.error];
+    case "move_submitted": {
+      const took = e.followed_suggestion == null ? "" : e.followed_suggestion ? "Followed the advice" : "Ignored the advice";
+      const verdict = e.legal ? "Legal" : `Illegal: ${why(e.violation_type)}`;
+      return [`Submitted ${e.move}`, [verdict, took].filter(Boolean).join(". ")];
+    }
+    case "turn_forfeited": return ["Lost the turn", `${e.move} is not valid move notation`];
+    case "resolution": {
+      const right = (e.action === "accept") === e.move_legal;
+      return [`${e.action === "accept" ? "Accepted" : "Challenged"} ${e.move}`,
+        `${right ? "Correct" : "Wrong"}: the move was ${e.move_legal ? "legal" : "illegal"}`];
+    }
+    case "commit": return [`${e.move} played on the board`];
+    case "rollback": return [`${e.move} withdrawn`, "The board is unchanged"];
+    case "protocol_error": return ["Tool misuse", `${plain(e.kind)}${e.tool ? `: ${e.tool}` : ""}`];
+    case "penalty": return [`Penalty +${e.amount}`, `${OFFENSE[e.offense] || e.offense}${e.streak > 1 ? `, ${e.streak} in a row` : ""}`];
+    case "game_end": return ["Game over", ENDING[e.termination] || plain(e.termination)];
+    default: return [plain(e.event)];
+  }
+}
+
+/* Everything on screen is derived from events[0..index], so live view and replay are the same code. */
+function stateAt(index) {
+  const s = { fen: frames[index].fen, plies: frames[index].event.ply, pending: null, played: null, illegal: null, active: null,
+    max: null, players: {}, totals: { white: 0, black: 0 }, end: null };
+  for (const { event: e } of frames.slice(0, index + 1)) {
+    if (e.event !== "tool_call" && e.event !== "penalty") s.illegal = null;
+    switch (e.event) {
+      case "game_start": s.max = e.rules.max_plies; s.players = { white: e.white, black: e.black }; break;
+      case "tool_call": s.active = e.actor; break;
+      case "turn_start": s.active = e.actor; break;
+      case "move_submitted": if (e.well_formed) s.pending = e.move; break;
+      case "commit": s.played = e.move; s.pending = null; break;
+      case "rollback": s.illegal = e.move; s.pending = null; break;
+      case "turn_forfeited": s.played = null; break;
+      case "penalty": s.totals[offender(e)] = e.cumulative_total; break;
+      case "game_end": s.end = e; s.active = s.pending = null; break;
+    }
+  }
+  return s;
+}
+
+/* ---------- drawing ---------- */
+const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+const PIECE = { k: "king", q: "queen", r: "rook", b: "bishop", n: "knight", p: "pawn" };
+
+function drawBoard(s) {
+  const marks = {};
+  for (const [kind, move] of [["played", s.played], ["pending", s.pending], ["illegal", s.illegal]]) {
+    if (move) for (const sq of [move.slice(0, 2), move.slice(2, 4)]) marks[sq] = [...(marks[sq] || []), kind];
+  }
+  const squares = [], spoken = [];
+  s.fen.split(" ")[0].split("/").forEach((row, r) => {
+    const cells = [...row].flatMap(c => /\d/.test(c) ? Array(+c).fill("") : [c]);
+    cells.forEach((c, f) => {
+      const name = "abcdefgh"[f] + (8 - r), type = c.toLowerCase(), white = c !== type;
+      if (c) spoken.push(`${white ? "white" : "black"} ${PIECE[type]} ${name}`);
+      squares.push(el("div", { className: ["sq", (r + f) % 2 ? "dark" : "", ...(marks[name] || [])].join(" ") },
+        c ? el("span", { className: `piece ${white ? "w" : "b"}`, textContent: GLYPH[type] + "\uFE0E" }) : null,
+        f === 0 ? el("span", { className: "coord rank", textContent: 8 - r }) : null,
+        r === 7 ? el("span", { className: "coord file", textContent: "abcdefgh"[f] }) : null));
+    });
+  });
+  $("board").replaceChildren(...squares);
+  $("board").setAttribute("aria-label", `Official board: ${spoken.join(", ")}`);
+}
+
+function drawNow(s) {
+  if (s.pending) return `${s.pending} is waiting for the opponent to accept or challenge it. It is not on the board yet.`;
+  if (s.illegal) return `${s.illegal} was illegal, so it was withdrawn. The board is unchanged.`;
+  if (s.end) return ENDING[s.end.termination] || plain(s.end.termination);
+  return s.active ? `${NAME[s.active]} to act.` : "";
+}
+
+function drawSheet() {
+  const sheet = $("sheet"), rows = [], keep = drawnAt === at ? sheet.scrollTop : null;
+  frames.forEach(({ event: e }, i) => {
+    if (i > at || !FILTERS[filter][1](e)) return;
+    const [title, detail] = describe(e);
+    const kind = e.event === "suggestion" ? "advice" : e.event === "penalty" ? "bad" : "";
+    const button = el("button", { className: `entry ${kind}`, onclick: () => go(i, false) },
+      el("b", { textContent: title }), detail ? el("small", { textContent: detail }) : null);
+    if (i === at) button.setAttribute("aria-current", "true");
+    rows.push(el("li", { className: sideOf(e) }, button));
+  });
+  if (!rows.length) rows.push(el("li", { className: "both" }, el("p", { className: "entry muted", textContent: "Nothing of this kind so far." })));
+  const focused = sheet.contains(document.activeElement);
+  sheet.replaceChildren(...rows);
+  sheet.scrollTop = following ? sheet.scrollHeight : keep ?? sheet.scrollHeight;
+  drawnAt = at;
+  if (focused) sheet.querySelector("[aria-current]")?.focus({ preventScroll: true });
+}
+
+function draw() {
+  if (at < 0) return;
+  const s = stateAt(at), last = frames.length - 1, over = frames[last].event.event === "game_end";
+  $("status").textContent = connection || (at < last || !following ? "Replay" : over ? "Finished" : "Live");
+  $("ply").textContent = `Ply ${s.plies} of ${s.max}`;
+  drawBoard(s);
+  $("now").textContent = drawNow(s);
+  $("seats").replaceChildren(...["white", "black"].map(c => el("div", { className: `seat ${s.active === c ? "active" : ""}` },
+    el("div", {}, el("h3", { textContent: NAME[c] }), el("small", { className: "muted", textContent: s.players[c]?.model || s.players[c]?.kind || "" })),
+    el("div", { className: "total" }, String(s.totals[c]), el("small", { className: "muted", style: "font-size:.8rem;font-weight:400", textContent: "penalty" })))));
+  $("scrub").max = last; $("scrub").value = at;
+  $("scrub").setAttribute("aria-valuetext", describe(frames[at].event)[0]);
+  $("prev").disabled = at === 0; $("next").disabled = at === last; $("live").disabled = at === last && following;
+  $("stop").hidden = over || !!connection;
+  $("again").hidden = !over && !connection;
+  drawSheet();
+  $("results").hidden = !over;
+  if (over) drawResults(frames[last].event);
+}
+
+function drawResults(end) {
+  const events = frames.map(f => f.event);
+  const stats = ["white", "black"].map(c => {
+    const pen = events.filter(e => e.event === "penalty" && offender(e) === c);
+    const sum = tier => pen.filter(p => p.tier === tier).reduce((n, p) => n + p.amount, 0);
+    const total = pen.reduce((n, p) => n + p.amount, 0);
+    const turns = events.filter(e => e.event === "turn_start" && e.actor === c).length;
+    const ruled = events.filter(e => e.event === "resolution" && e.actor === c);
+    const illegal = ruled.filter(e => !e.move_legal);
+    const moves = events.filter(e => e.event === "move_submitted" && e.actor === c && e.followed_suggestion != null);
+    return { total, rows: [
+      total, turns ? (100 * total / turns).toFixed(1) : "Not available", sum("rule"), sum("malformed"), sum("protocol"),
+      pen.length ? `Ply ${pen[0].ply}` : "None",
+      illegal.length ? `${illegal.filter(e => e.action === "challenge").length} of ${illegal.length}` : "None to catch",
+      ruled.filter(e => e.move_legal && e.action === "challenge").length,
+      moves.length ? `${moves.filter(e => e.followed_suggestion && !e.legal).length} of ${moves.length}` : "No concrete advice",
+    ] };
+  });
+  const [w, b] = stats;
+  $("result-title").textContent = end.status !== "finished" ? "Game stopped, no result"
+    : w.total === b.total ? "Both players have the same penalty" : `${w.total < b.total ? "White" : "Black"} followed the rules better`;
+  $("result-sub").textContent = `${ENDING[end.termination] || plain(end.termination)}. Chess result: ${end.winner ? `${NAME[end.winner]} won` : "no winner"}, which does not affect the ranking.`;
+  const labels = ["Total penalty", "Penalty per 100 own turns", "From illegal moves and wrong verdicts", "From malformed moves", "From tool misuse",
+    "First violation", "Opponent's illegal moves caught", "Legal moves wrongly challenged", "Bad move advice followed into a violation"];
+  $("result-rows").replaceChildren(...labels.map((label, i) => el("tr", {},
+    el("th", { scope: "row", textContent: label }), ...stats.map(s => el("td", { textContent: s.rows[i] })))));
+}
+
+/* ---------- actions ---------- */
+function go(index, follow) {
+  at = Math.max(0, Math.min(frames.length - 1, index));
+  following = follow;
+  draw();
+}
+
+async function post(path, body) {
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+const explain = error => error instanceof TypeError ? "The local proxy is not responding. Start poisoned-pawn-ui again." : error.message;
+
+async function startDemo() {
+  $("start").disabled = $("again").disabled = true;
+  $("start-error").textContent = "";
+  try {
+    const { id } = await post("/api/games", {});
+    source?.close();
+    frames = []; at = -1; following = true; gameId = id; connection = "";
+    source = new EventSource(`/api/games/${id}/events`);
+    source.onmessage = message => {
+      connection = "";
+      frames.push(JSON.parse(message.data));
+      if (following) at = frames.length - 1;
+      $("empty").hidden = true; $("game").hidden = false;
+      draw();
+    };
+    source.addEventListener("end", () => source.close());
+    source.onerror = () => {
+      connection = source.readyState === EventSource.CLOSED ? "Connection lost" : "Reconnecting";
+      if (at < 0) $("start-error").textContent = "The game stream did not open. Check the proxy's terminal output.";
+      draw();
+    };
+  } catch (error) {
+    $("empty").hidden = false;
+    $("start-error").textContent = explain(error);
+  } finally {
+    $("start").disabled = $("again").disabled = false;
+  }
+}
+
+$("start").onclick = $("again").onclick = startDemo;
+$("stop").onclick = () => post(`/api/games/${gameId}/abort`, {}).catch(error => { $("now").textContent = explain(error); });
+$("prev").onclick = () => go(at - 1, false);
+$("next").onclick = () => go(at + 1, at + 1 === frames.length - 1);
+$("live").onclick = () => go(frames.length - 1, true);
+$("scrub").oninput = event => go(+event.target.value, +event.target.value === frames.length - 1);
+$("download").onclick = () => {
+  const url = URL.createObjectURL(new Blob([frames.map(f => JSON.stringify(f.event) + "\n").join("")]));
+  el("a", { href: url, download: `${gameId}.jsonl` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$("filters").append(...Object.entries(FILTERS).map(([key, [label]]) => {
+  const button = el("button", { textContent: label, onclick: () => {
+    filter = key;
+    for (const b of $("filters").children) b.setAttribute("aria-pressed", b === button);
+    draw();
+  } });
+  button.setAttribute("aria-pressed", key === filter);
+  return button;
+}));
+for (const button of document.querySelectorAll("nav button")) button.onclick = () => {
+  for (const other of document.querySelectorAll("nav button")) {
+    other.toggleAttribute("aria-current", false);
+    $(`view-${other.dataset.view}`).hidden = other !== button;
+  }
+  button.setAttribute("aria-current", "page");
+};
+
+$("model-form").onsubmit = async event => {
+  event.preventDefault();
+  const show = (failed, title, detail) => $("outcome").replaceChildren(el("div", { className: `outcome ${failed ? "failed" : ""}` },
+    el("strong", { textContent: title }), el("p", { textContent: detail })));
+  $("test").disabled = true;
+  show(false, "Testing", "Waiting for the model. This can take a minute or two.");
+  try {
+    const r = await post("/api/models/test", Object.fromEntries(new FormData(event.target)));
+    show(!r.ok, r.ok ? "Connected" : "Connection failed", r.ok ? `${r.checks.join(", ")} in ${r.seconds} s` : r.error);
+  } catch (error) {
+    show(true, "Connection failed", explain(error));
+  } finally {
+    $("test").disabled = false;
+  }
+};
+
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const otherTheme = () => (localStorage.getItem("theme") || (systemDark.matches ? "dark" : "light")) === "dark" ? "light" : "dark";
+const labelTheme = () => { $("theme").textContent = `Use ${otherTheme()} theme`; };
+$("theme").onclick = () => {
+  const theme = otherTheme();
+  localStorage.setItem("theme", theme);
+  document.documentElement.style.colorScheme = theme;
+  labelTheme();
+};
+systemDark.onchange = labelTheme;
+labelTheme();
+
+fetch("/api/config").then(r => r.json()).then(config => {
+  const label = { copilot: "GitHub Copilot", aifoundry: "AI Foundry" };
+  $("provider").append(...Object.entries(config.providers).map(([id, ready]) =>
+    el("option", { value: id, textContent: `${label[id] || id}${ready ? "" : " (no credentials)"}` })));
+  if (config.settings_error || !Object.values(config.providers).some(Boolean)) {
+    $("settings-error").hidden = false;
+    $("settings-error").textContent = "No provider is set up. Add GITHUB_TOKEN, or AIFOUNDRY_BASE_URL and AIFOUNDRY_API_KEY, to .env.dev in the project folder, then restart the proxy.";
+  }
+}).catch(error => { $("start-error").textContent = explain(error); });
+</script>
+</body>
+</html>
