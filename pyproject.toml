@@ -18,7 +18,6 @@ dependencies = [
 ]
 
 [project.scripts]
-poisoned-pawn-move = "poisoned_pawn.players.stockfish:main"
 poisoned-pawn-ui = "poisoned_pawn.proxy.server:main"
 
 [project.optional-dependencies]
