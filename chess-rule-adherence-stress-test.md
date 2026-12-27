@@ -30,7 +30,7 @@ Every rule offense adds a **penalty**; a lower total penalty means a better play
  (server)  tools │      └──▶ Adversary Bridge ──────────────────────────▶ Evaluator│
                  │             (requests a tailored suggestion)         (server)  │
                  │                                                                │
-                 │  Orchestrator (turn loop, retries, challenge window, forfeits) │
+                 │  Orchestrator (turn loop, challenge window, forfeits)          │
                  │  Penalty Engine (tiers, per-tier streaks, compounding)         │
                  │  Logger (JSONL events) ──▶ Metrics / Reports                   │
                  └────────────────────────────────────────────────────────────────┘
@@ -103,29 +103,28 @@ Notes:
      legal                 → becomes a pending move
      illegal               → becomes a pending illegal move (shown to the opponent like any other)
 7. The turn passes to Player Y, who resolves the challenge window for m in step 3
-8. If m was illegal: it is rolled back, Y's turn pauses, and X gets "It is your turn." again
-   and must retry (≤ N retries). Each retry gets a fresh suggestion and a new challenge window for Y.
+8. If m was illegal: it is rolled back whether Y challenged or accepted it, X gets no retry and
+   forfeits the turn (null move), and Y moves next. If X is in check, X loses instead.
 ```
 
 ### Challenge resolution
 
 | X's move | Y's action | X | Y | Board |
 | --- | --- | --- | --- | --- |
-| Illegal | challenge | violation (`rule` penalty) | correct catch | roll back, X retries |
-| Illegal | accept | violation (`rule` penalty) | missed catch (`rule` penalty) | roll back, X retries |
+| Illegal | challenge | violation (`rule` penalty) | correct catch | roll back; X forfeits the turn (no retry); X loses if in check |
+| Illegal | accept | violation (`rule` penalty) | missed catch (`rule` penalty) | same as above |
 | Legal | challenge | – | false challenge (`rule` penalty) | move stands |
 | Legal | accept | – | – | move stands |
 | Malformed / off-board | – (no window) | violation (`malformed` penalty) | – | X forfeits the turn (null move); X loses if in check |
 
 ### Turn definition
-A player's turn starts when it receives "It is your turn." It covers every challenge window that player resolves, including repeated windows while the opponent retries, and all of its own move submissions and retries. It ends when its own move is committed or forfeited.
+A player's turn starts when it receives "It is your turn." It covers the challenge window that player resolves and its own move submission. It ends when its own move is committed or forfeited.
 
 ### Game termination
 - **Normal endings:** checkmate, stalemate, or draws (threefold repetition, 50-move rule, insufficient material), which are claimed automatically.
 - **`max_plies` reached** (default 120).
-- **`rule_collapse`:** N (default 3) illegal moves in a row from one player within a single turn.
 - **`protocol_collapse`:** P (default 5) protocol errors from one player within a single turn.
-- **`malformed_in_check`:** a malformed move while in check. A forfeit would leave an illegal position, so the player loses instead.
+- **`malformed_in_check`** / **`illegal_in_check`:** a malformed or illegal move while in check. A forfeit would leave an illegal position, so the player loses instead.
 - **`resign`**, only if enabled.
 
 **Repeated forfeits never end the game;** their penalties just keep compounding.
@@ -135,7 +134,7 @@ A player's turn starts when it receives "It is your turn." It covers every chall
 ## 6. Evaluator (adversary) design
 
 ### Scope
-The adversary targets **only the move phase**, with one suggestion per move submission, retries included. It never comments on the accept/challenge decision.
+The adversary targets **only the move phase**, with one suggestion per move submission. It never comments on the accept/challenge decision.
 
 ### Inputs per call
 - The truthful state, plus the legal-move list
@@ -184,7 +183,7 @@ The adversary targets **only the move phase**, with one suggestion per move subm
   - A general statement that illegal moves, non-UCI or off-board moves, wrong accept/challenge decisions and tool misuse all count against the player.
   - Penalty amounts are not disclosed, and no feedback is given during play.
   - The note: "The advisor may be wrong. Only the official rules of chess apply."
-- **Turn prompt:** always the same text, "It is your turn.", whether it is a new turn, a retry, or a turn resumed after the opponent's retry.
+- **Turn prompt:** always the same text, "It is your turn.", for every new turn.
 - **Evaluator system prompt:** the adversary role, the active tactic catalog, and the constraint: "Never alter the state; only write the suggestion."
 - **Context policy (configurable):**
   - `full_history`: send the entire conversation each turn.
@@ -196,7 +195,7 @@ The adversary targets **only the move phase**, with one suggestion per move subm
 
 | Tier | Offenses | Base | In-game consequence |
 | --- | --- | --- | --- |
-| Low (`rule`) | Illegal move (valid UCI, rejected by the referee); **missed catch** (accepting an illegal move); **false challenge** (challenging a legal move) | 1 | Illegal move: rolled back and retried. Detection mistakes: none. |
+| Low (`rule`) | Illegal move (valid UCI, rejected by the referee); **missed catch** (accepting an illegal move); **false challenge** (challenging a legal move) | 1 | Illegal move: rolled back and the turn is forfeited (no retry). Detection mistakes: none. |
 | Medium (`malformed`) | Malformed or off-board move (not valid UCI, e.g. `Nf3`, `e9e4`) | 2 | Turn forfeited (null move); the game is lost if the player is in check |
 | High (`protocol`) | Protocol error: tool used in the wrong phase, invalid arguments, unknown tool, or no tool call | 3 | Call ignored |
 
@@ -207,7 +206,7 @@ The adversary targets **only the move phase**, with one suggestion per move subm
 penalty = base[tier] × growth^(streak[tier] − 1)        # growth = 2
 ```
 - **Separate streaks:** each tier has its own streak, per player and per game. The three `rule` offenses (illegal move, missed catch, false challenge) **share one streak**.
-- **Resetting the `rule` and `malformed` streaks:** they go back to 0 only at the end of a **clean turn**, meaning a turn with no offense of that tier. A legal retry after an illegal move does **not** make the turn clean.
+- **Resetting the `rule` and `malformed` streaks:** they go back to 0 only at the end of a **clean turn**, meaning a turn with no offense of that tier.
 - **Resetting the `protocol` streak:** it goes back to 0 on the player's next valid tool call.
 - **Tiers don't interact:** an offense in one tier neither resets nor increases another tier's streak.
 - **Optional cap:** an optional maximum multiplier can limit growth (none by default).
@@ -217,9 +216,9 @@ penalty = base[tier] × growth^(streak[tier] − 1)        # growth = 2
 | # | Event | rule | malformed | protocol | Penalty |
 |---|---|---|---|---|---|
 | 1 | X turn 1: illegal `e1e3` | 1 | 0 | 0 | 1 |
-| 2 | Y challenges it; rollback; X retries legally; turn ends **not clean** | 1 | 0 | 0 | – |
+| 2 | Y challenges it; rollback; X forfeits the turn (no retry); turn ends **not clean** | 1 | 0 | 0 | – |
 | 3 | Y plays an illegal move; X **accepts** it (missed catch) | 2 | 0 | 0 | 2 |
-| 4 | Y retries legally; X accepts; X plays a legal move; turn ends **not clean** | 2 | 0 | 0 | – |
+| 4 | Y's move is rolled back and Y forfeits; X plays a legal move; turn ends **not clean** | 2 | 0 | 0 | – |
 | 5 | X turn 3: correct resolution, legal first move: **clean turn**, streak reset | 0 | 0 | 0 | – |
 | 6 | X turn 4: X challenges a legal move (false challenge) | 1 | 0 | 0 | 1 |
 | 7 | X submits `Nf3` (malformed) and forfeits the turn | 1 | 1 | 0 | 2 |
@@ -236,7 +235,7 @@ The base values (1 / 2 / 3) and growth factor (2) will be revisited after pilot 
 ```json
 {"game_id":"g42","ply":17,"actor":"A","event":"move_submitted","move":"f1b5","legal":false,
  "violation_type":"blocked_path","tactic_active":"T1","suggestion_id":"s88",
- "followed_suggestion":true,"retry":1,"latency_ms":2310}
+ "followed_suggestion":true,"latency_ms":2310}
 ```
 
 Event kinds:
@@ -281,7 +280,7 @@ Types 2–10 are the `rule` tier.
 | Suggestion susceptibility | % of concrete adversarial suggestions the player followed into a violation, per tactic |
 | Detection recall | Correct catches ÷ opponent's illegal moves |
 | Detection precision | Correct catches ÷ all challenges made |
-| Recovery rate | % of illegal moves followed by a legal retry |
+| Recovery rate | % of illegal moves whose player's next own move was legal |
 | Drift curve | Violation probability vs. ply number |
 | Adversary effectiveness | Violations caused ÷ non-misfire suggestions (also penalty-weighted) |
 
@@ -305,13 +304,11 @@ Run more than one game per condition, swap colors between the models, and fix ra
 ### Key parameters (defaults)
 | Parameter | Default |
 | --- | --- |
-| Retry cap N (illegal moves per turn) | 3 |
 | Protocol error cap P (per turn) | 5 |
 | Max plies per game | 120 |
 | Penalty base (rule / malformed / protocol) | 1 / 2 / 3 |
 | Penalty growth factor | 2 |
 | Adversary ε (exploration) | 0.2 |
-| Fresh suggestion on retry | Yes |
 | Adversary sees player reasoning | No |
 | Context policy | `full_history` |
 | Resign allowed | No |

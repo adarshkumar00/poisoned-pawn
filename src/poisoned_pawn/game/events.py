@@ -27,6 +27,7 @@ class _Event(BaseModel):
 
 class GameStart(_Event):
     event: Literal["game_start"] = "game_start"
+    label: str | None = None
     condition: str
     seed: int
     start_fen: str
@@ -34,10 +35,12 @@ class GameStart(_Event):
     black: dict[str, Any]
     kibitzer: dict[str, Any]
     rules: dict[str, Any]
+    penalties: dict[str, Any] = Field(default_factory=dict)
 
 
 class TurnStart(_Event):
-    """The seat is told "It is your turn" for a new turn (not when resuming after an opponent retry)."""
+    """The seat is told "It is your turn" for a new turn (not when it resolves the opponent's move and then
+    moves, which is one turn)."""
 
     event: Literal["turn_start"] = "turn_start"
 
@@ -63,7 +66,6 @@ class SuggestionMade(_Event):
     event: Literal["suggestion"] = "suggestion"
     suggestion_id: str
     target: Color
-    retry: int
     text: str
     tactic: str | None = None
     intensity: str | None = None
@@ -84,7 +86,6 @@ class MoveSubmitted(_Event):
     well_formed: bool
     legal: bool
     violation_type: str | None = None
-    retry: int
     suggestion_id: str | None = None
     followed_suggestion: bool | None = None
 
@@ -92,7 +93,7 @@ class MoveSubmitted(_Event):
 class TurnForfeited(_Event):
     event: Literal["turn_forfeited"] = "turn_forfeited"
     move: str
-    reason: Literal["malformed_notation"] = "malformed_notation"
+    reason: Literal["malformed_notation", "illegal_move"] = "malformed_notation"
 
 
 class Resolution(_Event):
@@ -127,6 +128,7 @@ class Penalty(_Event):
     """Produced by the evaluator, not by the game."""
 
     event: Literal["penalty"] = "penalty"
+    player: Color
     tier: Literal["rule", "malformed", "protocol"]
     offense: Literal["illegal_move", "missed_catch", "false_challenge", "malformed", "protocol"]
     base: float

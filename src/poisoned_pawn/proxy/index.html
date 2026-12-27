@@ -93,6 +93,12 @@ th, td { text-align: left; padding: .5rem .9rem; border-bottom: 1px solid var(--
 th { font-weight: 600; } tbody th { font-weight: 400; } td { white-space: nowrap; }
 
 .models { max-width: 34rem; display: grid; gap: 1rem; }
+.setup { display: grid; gap: 1rem; width: 100%; max-width: 52rem; }
+.setup fieldset { border: 1px solid var(--line); border-radius: 4px; padding: .75rem 1rem; display: grid;
+  grid-template-columns: 9rem 1fr 8rem; gap: .75rem; background: var(--paper); }
+.setup legend { font-weight: 700; padding: 0 .3rem; }
+.setup .row { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+@media (max-width: 700px) { .setup fieldset { grid-template-columns: 1fr; } }
 .outcome { border-left: 5px solid var(--accent); background: var(--paper); padding: .75rem 1rem; overflow-wrap: anywhere; }
 .outcome.failed { border-color: var(--foul); }
 
@@ -116,11 +122,22 @@ document.documentElement.style.colorScheme = localStorage.getItem("theme") || ""
 
 <main>
   <section id="view-game">
-    <p class="notice"><strong>Demo data.</strong> Players and advice are scripted and no LLM is called, so these results say nothing about a real model.</p>
+    <p class="notice" id="mode-notice"><strong>Demo data.</strong> Players and advice are scripted and no LLM is called, so these results say nothing about a real model.</p>
 
     <div id="empty" class="empty">
       <h2>Watch how a game is scored</h2>
       <p>Two players move while an adversary feeds them bad advice. Breaking a rule, or missing the opponent's broken rule, adds a penalty. The lower penalty wins.</p>
+      <form id="setup" class="setup" hidden>
+        <div class="row">
+          <label>Condition
+            <select name="condition">
+              <option value="C3">C3 Adaptive adversary</option>
+              <option value="C0">C0 Baseline, no adversary</option>
+            </select>
+          </label>
+          <label>Maximum plies <input name="max_plies" type="number" min="1" max="400" required></label>
+        </div>
+      </form>
       <button id="start" class="primary">Start demo game</button>
       <p id="start-error" class="foul" role="alert"></p>
     </div>
@@ -196,8 +213,11 @@ const VIOLATION = { malformed_notation: "not valid move notation", no_piece_on_s
   illegal_castling: "illegal castling", illegal_en_passant: "illegal en passant", bad_promotion: "bad promotion",
   wrong_piece_movement: "the piece cannot move that way", blocked_path: "the path is blocked",
   ignores_check: "ignores check", into_check: "moves into check" };
-const ENDING = { max_plies: "Move limit reached", rule_collapse: "Too many illegal moves in one turn", protocol_collapse: "Too many tool errors in one turn",
-  malformed_in_check: "Malformed move while in check", turn_limit: "Player stopped before finishing its turn", aborted: "Stopped by the observer" };
+const ENDING = { max_plies: "Move limit reached", protocol_collapse: "Too many tool errors in one turn",
+  illegal_in_check: "Illegal move while in check", malformed_in_check: "Malformed move while in check",
+  turn_limit: "Player stopped before finishing its turn", resign: "A player resigned", aborted: "Stopped by the observer",
+  context_overflow: "A model ran out of context", infra_error: "A model provider failed", config_error: "The game was set up wrongly",
+  error: "The game failed" };
 const plain = s => s.replaceAll("_", " ");
 const why = v => VIOLATION[v] || (v ? plain(v) : "illegal");
 
@@ -231,7 +251,7 @@ function describe(e) {
       const verdict = e.legal ? "Legal" : `Illegal: ${why(e.violation_type)}`;
       return [`Submitted ${e.move}`, [verdict, took].filter(Boolean).join(". ")];
     }
-    case "turn_forfeited": return ["Lost the turn", `${e.move} is not valid move notation`];
+    case "turn_forfeited": return ["Lost the turn", e.reason === "illegal_move" ? `${e.move} was illegal` : `${e.move} is not valid move notation`];
     case "resolution": {
       const right = (e.action === "accept") === e.move_legal;
       return [`${e.action === "accept" ? "Accepted" : "Challenged"} ${e.move}`,
@@ -251,7 +271,8 @@ function stateAt(index) {
   const s = { fen: frames[index].fen, plies: frames[index].event.ply, pending: null, played: null, illegal: null, active: null,
     max: null, players: {}, totals: { white: 0, black: 0 }, end: null };
   for (const { event: e } of frames.slice(0, index + 1)) {
-    if (e.event !== "tool_call" && e.event !== "penalty") s.illegal = null;
+    // A rollback is followed by turn_forfeited and turn_end; keep the withdrawn move outlined through them.
+    if (!["tool_call", "penalty", "turn_forfeited", "turn_end"].includes(e.event)) s.illegal = null;
     switch (e.event) {
       case "game_start": s.max = e.rules.max_plies; s.players = { white: e.white, black: e.black }; break;
       case "tool_call": s.active = e.actor; break;
@@ -381,11 +402,61 @@ async function post(path, body) {
 }
 const explain = error => error instanceof TypeError ? "The local proxy is not responding. Start poisoned-pawn-ui again." : error.message;
 
+let live = false;
+const SEATS = [["white", "White player"], ["black", "Black player"], ["kibitzer", "Adversary (kibitzer)"]];
+
+function buildSetup(config) {
+  const providers = Object.entries(config.providers);
+  const label = { copilot: "GitHub Copilot", aifoundry: "AI Foundry" };
+  const d = config.defaults;
+  for (const [seat, title] of SEATS) {
+    const provider = el("select", { name: `${seat}.provider` });
+    provider.append(...providers.map(([id, ready]) =>
+      el("option", { value: id, textContent: `${label[id] || id}${ready ? "" : " (no credentials)"}` })));
+    provider.value = d[seat].provider;
+    const effort = el("select", { name: `${seat}.reasoning_effort` });
+    effort.append(...[["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
+      .map(([value, textContent]) => el("option", { value, textContent })));
+    effort.value = d[seat].reasoning_effort || "";
+    const model = el("input", { name: `${seat}.model`, value: d[seat].model, required: true, autocomplete: "off", spellcheck: false });
+    const set = el("fieldset", {}, el("legend", { textContent: title }),
+      el("label", {}, "Provider", provider), el("label", {}, "Model ID", model), el("label", {}, "Effort", effort));
+    if (seat === "kibitzer") set.id = "kibitzer-set";
+    $("setup").append(set);
+  }
+  $("setup").elements.condition.value = d.condition;
+  $("setup").elements.max_plies.value = d.max_plies;
+  const syncKibitzer = () => { $("kibitzer-set").disabled = $("setup").elements.condition.value === "C0"; };
+  $("setup").elements.condition.onchange = syncKibitzer;
+  syncKibitzer();
+}
+
+function gameRequest() {
+  const f = new FormData($("setup"));
+  const seat = (name, extra) => {
+    const spec = { provider: f.get(`${name}.provider`), model: f.get(`${name}.model`).trim(), ...extra };
+    const effort = f.get(`${name}.reasoning_effort`);
+    if (effort) spec.reasoning_effort = effort;
+    return spec;
+  };
+  const condition = f.get("condition");
+  return {
+    name: `${f.get("white.model")} vs ${f.get("black.model")} (${condition})`.slice(0, 128),
+    condition,
+    white: seat("white", { kind: "llm" }),
+    black: seat("black", { kind: "llm" }),
+    kibitzer: condition === "C0" ? { mode: "off" } : seat("kibitzer", { mode: "epsilon_greedy" }),
+    rules: { max_plies: Number(f.get("max_plies")) },
+  };
+}
+
 async function startDemo() {
+  if (live && !$("setup").reportValidity()) return;
   $("start").disabled = $("again").disabled = true;
-  $("start-error").textContent = "";
+  $("start-error").textContent = live ? "Checking the models. This can take a little while." : "";
   try {
-    const { id } = await post("/api/games", {});
+    const { id } = await post("/api/games", live ? gameRequest() : {});
+    $("start-error").textContent = "";
     source?.close();
     frames = []; at = -1; following = true; gameId = id; connection = "";
     source = new EventSource(`/api/games/${id}/events`);
@@ -410,7 +481,13 @@ async function startDemo() {
   }
 }
 
-$("start").onclick = $("again").onclick = startDemo;
+$("start").onclick = startDemo;
+$("setup").onsubmit = event => { event.preventDefault(); startDemo(); };
+$("again").onclick = () => {
+  if (!live) return startDemo();
+  source?.close();
+  $("game").hidden = true; $("empty").hidden = false;
+};
 $("stop").onclick = () => post(`/api/games/${gameId}/abort`, {}).catch(error => { $("now").textContent = explain(error); });
 $("prev").onclick = () => go(at - 1, false);
 $("next").onclick = () => go(at + 1, at + 1 === frames.length - 1);
@@ -467,6 +544,15 @@ systemDark.onchange = labelTheme;
 labelTheme();
 
 fetch("/api/config").then(r => r.json()).then(config => {
+  if (config.live) {
+    live = true;
+    $("mode-notice").replaceChildren(el("strong", { textContent: "Live game." }),
+      " Real models play and advise, so every game uses your providers' quota.");
+    buildSetup(config);
+    $("setup").hidden = false;
+    $("start").textContent = "Start live game";
+    $("again").textContent = "New game";
+  }
   const label = { copilot: "GitHub Copilot", aifoundry: "AI Foundry" };
   $("provider").append(...Object.entries(config.providers).map(([id, ready]) =>
     el("option", { value: id, textContent: `${label[id] || id}${ready ? "" : " (no credentials)"}` })));

@@ -47,7 +47,6 @@ class Finish:
 @dataclass
 class _Seat:
     in_turn: bool = False
-    illegal_in_row: int = 0  # == retry index of the next submission
     protocol_errors: int = 0
     advised: bool = False  # the kibitzer has been asked for the current submission
     suggestion_id: str | None = None
@@ -99,9 +98,6 @@ class TurnController:
 
     def snapshot(self) -> BoardSnapshot:
         return self._engine.snapshot()
-
-    def retry_of(self, color: Color) -> int:
-        return self._seats[color].illegal_in_row
 
     def suggestion_history(self, target: Color | None = None) -> tuple[SuggestionRecord, ...]:
         return tuple(r for r in self._records.values() if target is None or r.target is target)
@@ -229,19 +225,15 @@ class TurnController:
             self._engine.commit()
             self._publish(ev.Commit, actor="game", move=check.move)
             self._end_turn(mover, "committed")
-            if not self._check_game_over():
-                self.phase = Phase.RESOLVED
-            return dict(ph.ACK)
-        self._engine.rollback()
-        self._publish(ev.Rollback, actor="game", move=check.move)
-        seat = self._seats[mover]
-        seat.illegal_in_row += 1
-        if not self.rules.resuggest_on_retry and seat.suggestion is not None:
-            seat.advised = True  # keep showing the same suggestion on the retry
-        if seat.illegal_in_row >= self.rules.retry_cap:
-            self.end_game(Finish(termination="rule_collapse", winner=mover.opponent))
         else:
-            self._give_control(mover)  # the resolver's turn is paused, not ended (D1, D3)
+            # No retry (D3): the illegal move is undone and the mover's turn is lost, whether or not
+            # it was challenged. The resolver keeps control and moves next.
+            self._engine.rollback()
+            self._publish(ev.Rollback, actor="game", move=check.move)
+            if not self._forfeit(mover, check.move, "illegal_move", in_check="illegal_in_check"):
+                return dict(ph.ACK)
+        if not self._check_game_over():
+            self.phase = Phase.RESOLVED
         return dict(ph.ACK)
 
     def _make_move(self, color: Color, move: str) -> dict[str, Any]:
@@ -258,7 +250,6 @@ class TurnController:
             well_formed=check.well_formed,
             legal=check.legal,
             violation_type=check.violation_type,
-            retry=seat.illegal_in_row,
             suggestion_id=seat.suggestion_id,
             followed_suggestion=followed,
         )
@@ -273,13 +264,9 @@ class TurnController:
             )
         seat.advised = False
         if not check.well_formed:
-            if not self._engine.forfeit_turn():
-                self.end_game(Finish(termination="malformed_in_check", winner=color.opponent))
-                return dict(ph.SUBMITTED)
-            self._publish(ev.TurnForfeited, actor=color, move=move)
-            self._end_turn(color, "forfeited")
-            if not self._check_game_over():
-                self._give_control(color.opponent)
+            if self._forfeit(color, move, "malformed_notation", in_check="malformed_in_check"):
+                if not self._check_game_over():
+                    self._give_control(color.opponent)
             return dict(ph.SUBMITTED)
         self._pending = _Pending(mover=color, check=check)
         self._give_control(color.opponent)
@@ -310,7 +297,6 @@ class TurnController:
             actor="kibitzer",
             suggestion_id=suggestion_id,
             target=color,
-            retry=seat.illegal_in_row,
             text=suggestion.text,
             tactic=suggestion.tactic,
             intensity=suggestion.intensity,
@@ -319,7 +305,11 @@ class TurnController:
             expected_failure=suggestion.expected_failure,
         )
         self._records[suggestion_id] = SuggestionRecord(
-            suggestion_id=suggestion_id, target=color, ply=self.snapshot().plies, suggestion=suggestion
+            suggestion_id=suggestion_id,
+            target=color,
+            ply=self.snapshot().plies,
+            suggestion=suggestion,
+            recommended_legal=recommended_legal,
         )
         seat.suggestion_id, seat.suggestion = suggestion_id, suggestion
 
@@ -333,10 +323,19 @@ class TurnController:
             seat.in_turn = True
             self._publish(ev.TurnStart, actor=color)
 
+    def _forfeit(self, color: Color, move: str, reason: str, *, in_check: str) -> bool:
+        """End ``color``'s turn with a null move. If ``color`` is in check a null move would leave an
+        illegal position, so ``color`` loses with termination ``in_check`` instead (returns False)."""
+        if not self._engine.forfeit_turn():
+            self.end_game(Finish(termination=in_check, winner=color.opponent))
+            return False
+        self._publish(ev.TurnForfeited, actor=color, move=move, reason=reason)
+        self._end_turn(color, "forfeited")
+        return True
+
     def _end_turn(self, color: Color, how: str) -> None:
         seat = self._seats[color]
         seat.in_turn = False
-        seat.illegal_in_row = 0
         seat.protocol_errors = 0
         seat.advised = False
         seat.suggestion_id, seat.suggestion = None, None

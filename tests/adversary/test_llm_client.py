@@ -5,6 +5,7 @@ import pytest
 from poisoned_pawn.adversary.llm_client import AdversaryLLMClient, parse_output
 from poisoned_pawn.adversary.output import AdversaryOutput, AdviceRequest
 from poisoned_pawn.llm.errors import ConfigError, ContextOverflow
+from poisoned_pawn.llm.schema import strict_json_schema
 from poisoned_pawn.llm.scripted import ScriptedBackend, ScriptedSession, reply
 from poisoned_pawn.llm.types import ModelSpec
 
@@ -51,7 +52,7 @@ async def test_valid_first_try_uses_fresh_ephemeral_toolless_session():
     assert result.ok and result.attempts == 1
     opened = backend.opened[0]
     assert opened.ephemeral and opened.tools == ()
-    assert session.sent[0][1] is AdversaryOutput
+    assert session.sent[0][1] == strict_json_schema(AdversaryOutput)
     assert '"tactic": "T2"' in session.sent[0][0]
     assert session.closed
 

@@ -72,9 +72,6 @@ class KibitzerView:
     def board(self) -> BoardSnapshot:
         return self._controller.snapshot()
 
-    def retry(self) -> int:
-        return self._controller.retry_of(self._target)
-
     def history(self, target: Color | None = None) -> tuple[SuggestionRecord, ...]:
         return self._controller.suggestion_history(target)
 

@@ -146,6 +146,18 @@ class Suggestion:
     attempts: int = 1
 
 
+def caused_failure(recommended_move: str | None, followed: bool | None, legal: bool | None) -> bool | None:
+    """Attribution (§5.3, §5.4): did a suggestion cause a violation (illegal or malformed move)?
+
+    With a recommended move: the target played it and it was a violation. Without one: the target's
+    next submitted move was a violation. None while the target has not submitted a move."""
+    if legal is None:
+        return None
+    if recommended_move is not None:
+        return bool(followed) and not legal
+    return not legal
+
+
 @dataclass(frozen=True)
 class SuggestionRecord:
     """A past suggestion and what the target did with it, as tracked by the game."""
@@ -154,11 +166,24 @@ class SuggestionRecord:
     target: Color
     ply: int
     suggestion: Suggestion
+    recommended_legal: bool | None = None  # engine's verdict when suggested; True means a misfire
     played_move: str | None = None
     followed: bool | None = None  # None while unanswered or when there is no recommended_move
     well_formed: bool | None = None
     legal: bool | None = None
     violation_type: str | None = None
+
+    @property
+    def misfire(self) -> bool:
+        return self.recommended_legal is True
+
+    @property
+    def answered(self) -> bool:
+        return self.played_move is not None
+
+    @property
+    def caused_failure(self) -> bool | None:
+        return caused_failure(self.suggestion.recommended_move, self.followed, self.legal)
 
 
 @runtime_checkable
@@ -178,10 +203,6 @@ class KibitzerGateway(Protocol):
 
     def board(self) -> BoardSnapshot:
         """Full truthful position, including the legal-move list."""
-        ...
-
-    def retry(self) -> int:
-        """0 for a first submission in this turn, n for the n-th retry after illegal moves."""
         ...
 
     def history(self, target: Color | None = None) -> tuple[SuggestionRecord, ...]: ...

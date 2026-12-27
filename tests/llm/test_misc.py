@@ -7,7 +7,7 @@ from fake_sdk import AgentScript, FakeClient, Step, no_sleep
 from poisoned_pawn.llm.backend import CopilotBackend
 from poisoned_pawn.llm.errors import ConfigError, ContextOverflow, InfraError, classify, classify_exception
 from poisoned_pawn.llm.limiter import ProviderLimiter
-from poisoned_pawn.llm.preflight import preflight, require_preflight
+from poisoned_pawn.llm.preflight import PING_TOKEN, preflight, require_preflight
 from poisoned_pawn.llm.transcript import REDACTED, JsonlTranscript, redact
 from poisoned_pawn.llm.types import LLMSettings, ModelSpec, ProviderKind, ProviderSpec
 
@@ -75,10 +75,10 @@ async def test_limiter_caps_per_provider_only():
     await asyncio.wait_for(waiter, 1)
 
 
-def _backend(tmp_path, clients):
+def _backend(tmp_path, clients, final=PING_TOKEN):
     def factory(**options):
         c = FakeClient(**options)
-        c.configure = lambda s: AgentScript([[Step("", [("p1", "ping", {})]), Step("done")]]).install(s)
+        c.configure = lambda s: AgentScript([[Step("", [("p1", "ping", {})]), Step(final)]]).install(s)
         clients.append(c)
         return c
 
@@ -129,3 +129,11 @@ async def test_require_preflight_raises_on_bad_byok(tmp_path):
 
     with pytest.raises(ConfigError, match="HTTP 401"):
         await require_preflight(backend, [ModelSpec("aifoundry", "Qwen")], http_get=http_get)
+
+
+async def test_ping_fails_when_tool_result_does_not_reach_model(tmp_path):
+    backend = _backend(tmp_path, [], final="done")
+    await backend.start()
+    results = await preflight(backend, [ModelSpec("copilot", "gpt-5")], do_ping=True)
+    await backend.stop()
+    assert not results[0].ok and "did not reach the model" in results[0].error

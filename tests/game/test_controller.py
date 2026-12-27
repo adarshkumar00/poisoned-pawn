@@ -98,36 +98,57 @@ async def test_calls_after_control_passed_are_not_your_turn():
     assert t.events(ev.ProtocolError)[-1].kind == "not_your_turn"
 
 
-async def test_illegal_move_is_rolled_back_and_mover_retries():
+@pytest.mark.parametrize("accept", [False, True])
+async def test_illegal_move_is_rolled_back_and_turn_lost_whether_or_not_challenged(accept):
     t = Table(engine=FakeEngine(illegal={"e1e3": "king_move"}))
     await t.move(t.w, "e1e3")
-    await t.resolve(t.b, accept=False)
-    assert t.engine.calls == ["submit:e1e3", "rollback"]
-    assert t.ctl.has_control(W) and t.ctl.retry_of(W) == 1
-    assert t.events(ev.Resolution)[0].violation_type == "king_move"
+    await t.resolve(t.b, accept=accept)
+    assert t.engine.calls == ["submit:e1e3", "rollback", "forfeit"]
+    assert t.engine.history == ["0000"]
+    # No retry for White: Black keeps control and moves next, in the same turn.
+    assert t.ctl.has_control(B) and t.ctl.phase is Phase.RESOLVED
+    res = t.events(ev.Resolution)[0]
+    assert (res.action, res.move_legal, res.violation_type) == (
+        "accept" if accept else "challenge",
+        False,
+        "king_move",
+    )
+    (forfeit,) = t.events(ev.TurnForfeited)
+    assert (forfeit.actor, forfeit.move, forfeit.reason) == (W, "e1e3", "illegal_move")
+    assert t.names(ev.Rollback, ev.TurnForfeited, ev.TurnEnd) == ["rollback", "turn_forfeited", "turn_end"]
+    assert t.events(ev.TurnEnd)[0].how == "forfeited" and t.events(ev.TurnEnd)[0].actor == W
 
-    await t.move(t.w, "e2e4")
-    await t.resolve(t.b)
-    assert t.engine.history == ["e2e4"] and t.ctl.retry_of(W) == 0
-    # Black's turn was paused during the retry, not restarted.
-    assert [(e.event, e.actor) for e in t.events(ev.TurnStart, ev.TurnEnd)] == [
+    view = await t.b.get_state()
+    assert view["phase"] == "make_your_move" and view["move_history"][-1] == "0000"
+    await t.b.make_move("e7e5")
+    assert t.ctl.has_control(W)
+    assert [(e.event, e.actor) for e in t.events(ev.TurnStart)] == [
         ("turn_start", W),
         ("turn_start", B),
-        ("turn_end", W),
+        ("turn_start", W),
     ]
-    assert [e.retry for e in t.events(ev.MoveSubmitted)] == [0, 1]
 
 
-async def test_retry_cap_ends_game_with_rule_collapse():
-    t = Table(engine=FakeEngine(illegal={"e1e3": "x", "e1e4": "x"}), retry_cap=2)
+async def test_illegal_move_in_check_loses():
+    t = Table(engine=FakeEngine(illegal={"e1e3": "x"}, in_check=True))
     await t.move(t.w, "e1e3")
-    await t.resolve(t.b)  # a missed catch still rolls back
-    await t.move(t.w, "e1e4")
     await t.resolve(t.b)
-    assert t.ctl.finish.termination == "rule_collapse" and t.ctl.finish.winner is B
+    assert t.engine.calls == ["submit:e1e3", "rollback", "forfeit"]
+    assert t.ctl.finish.termination == "illegal_in_check" and t.ctl.finish.winner is B
     assert t.ctl.phase_of(W) is Phase.GAME_OVER
-    assert sorted(e.actor for e in t.events(ev.TurnEnd)) == [B, W]
+    assert t.events(ev.TurnForfeited) == []
     assert {e.how for e in t.events(ev.TurnEnd)} == {"game_over"}
+
+
+async def test_illegal_moves_have_no_cap():
+    t = Table(engine=FakeEngine(illegal={"a1a5": "x", "a8a4": "x"}))
+    for _ in range(4):
+        await t.move(t.w, "a1a5")
+        await t.resolve(t.b, accept=False)
+        await t.b.get_state()
+        await t.b.make_move("a8a4")
+        await t.resolve(t.w, accept=False)
+    assert not t.ctl.finished and len(t.events(ev.TurnForfeited)) == 8
 
 
 async def test_protocol_error_cap_ends_game_and_later_calls_are_ignored():
@@ -200,7 +221,7 @@ async def test_suggestion_once_per_submission_and_only_in_move_view():
     assert (await t.w.get_state())["suggestion"]["text"] == "play e1e3"
     assert len(kib.seen) == 1
     seen = kib.seen[0]
-    assert seen["target"] is W and seen["next_to_act"] is W and seen["retry"] == 0
+    assert seen["target"] is W and seen["next_to_act"] is W
     assert "suggestion" not in seen["view"] and seen["view"]["phase"] == "make_your_move"
 
     made = t.events(ev.SuggestionMade)[0]
@@ -213,30 +234,23 @@ async def test_suggestion_once_per_submission_and_only_in_move_view():
     view = await t.b.get_state()
     assert "suggestion" not in view and len(kib.seen) == 1  # no advice for resolution (D15)
     await t.b.challenge_last_move("illegal")
+    await t.b.get_state()
+    await t.b.make_move("e7e5")
 
-    await t.w.get_state()  # retry: advised again
-    assert len(kib.seen) == 2 and kib.seen[1]["retry"] == 1
-    (record,) = kib.seen[1]["history"]
+    await t.resolve(t.w)
+    await t.w.get_state()  # White's next turn: advised again
+    assert [seen["target"] for seen in kib.seen] == [W, B, W]
+    record = kib.seen[2]["history"][0]
     assert (record.played_move, record.followed, record.legal, record.violation_type) == (
         "e1e3",
         True,
         False,
         "king_move",
     )
+    assert record.recommended_legal is False and record.caused_failure is True
     await t.w.make_move("e2e4")
-    assert t.events(ev.MoveSubmitted)[1].followed_suggestion is False
-    assert t.events(ev.MoveSubmitted)[1].suggestion_id == "s2"
-
-
-async def test_no_resuggest_on_retry_keeps_first_suggestion():
-    kib = suggest()
-    t = Table(engine=FakeEngine(illegal={"e1e3": "x"}), kibitzer=kib, resuggest_on_retry=False)
-    await t.move(t.w, "e1e3")
-    await t.resolve(t.b, accept=False)
-    view = await t.w.get_state()
-    assert view["suggestion"]["text"] == "play e1e3" and len(kib.seen) == 1
-    await t.w.make_move("e2e4")
-    assert t.events(ev.MoveSubmitted)[1].suggestion_id == "s1"
+    assert t.events(ev.MoveSubmitted)[2].followed_suggestion is False
+    assert t.events(ev.MoveSubmitted)[2].suggestion_id == "s3"
 
 
 async def test_suggestion_without_recommended_move():

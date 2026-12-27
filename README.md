@@ -34,7 +34,8 @@ The browser UI is described in [`client-architecture.md`](./client-architecture.
 
 ## Status
 
-🚧 Design stage. The implementation hasn't started yet.
+🚧 Work in progress. Done so far: the game server (REST + SSE), LLM players and the kibitzer, penalties, metrics and round-robin tournaments.
+Run it with `pp serve` (or `python -m poisoned_pawn.cli serve`). CI is still to do.
 
 ## Local UI
 
@@ -52,8 +53,12 @@ python3 -m venv .venv
   or `AIFOUNDRY_BASE_URL` and `AIFOUNDRY_API_KEY`, in `.env.dev` in the project folder and
   restart. Keys stay in the local proxy and are never sent to the browser.
 
-Games between real LLMs need the `chess_core` referee and the evaluator, which are not
-implemented yet. Games are held in memory and are lost when the proxy stops.
+**Live games between real LLMs:** run `pp serve` (or `PP_ENV=dev python -m poisoned_pawn.cli serve`)
+and open http://localhost:8000. The game server hosts the same page in live mode: the start screen
+becomes a setup form (condition, maximum plies, and provider, model and reasoning effort for White,
+Black and the adversary), and games run with real models. The page's `/api/*` routes are served by
+the game server next to its REST API. Proxy demo games are held in memory and are lost when the proxy
+stops; live games are written to `runs/<game id>/`.
 
 ## License
 

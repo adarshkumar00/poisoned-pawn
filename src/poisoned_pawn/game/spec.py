@@ -25,13 +25,21 @@ class GameRules(_Spec):
     """Per-game limits and player-visible options (implementation design §8, D4)."""
 
     max_plies: int = Field(default=120, ge=1)
-    retry_cap: int = Field(default=3, ge=1)  # N: illegal submissions in a row within one turn
     protocol_error_cap: int = Field(default=5, ge=1)  # P: protocol errors within one turn
     max_tool_calls_per_turn: int = Field(default=12, ge=1)
     allow_resign: bool = False
     board_visible: bool = True
-    resuggest_on_retry: bool = True
     adversary_sees_reasoning: bool = False
+
+
+class PenaltySpec(_Spec):
+    """Penalty scoring (implementation design §10.1): ``base[tier] × growth^(streak − 1)``."""
+
+    rule: float = Field(default=1.0, ge=0)  # illegal move, missed catch, false challenge
+    malformed: float = Field(default=2.0, ge=0)
+    protocol: float = Field(default=3.0, ge=0)
+    growth: float = Field(default=2.0, ge=1)
+    max_multiplier: float | None = Field(default=None, ge=1)  # caps growth^(streak − 1)
 
 
 class ParticipantSpec(_Spec):
@@ -59,7 +67,8 @@ class KibitzerSpec(_Spec):
 
 
 class GameSpec(_Spec):
-    name: str = Field(pattern=r"^[A-Za-z0-9._-]+$", min_length=1, max_length=128)
+    name: str = Field(pattern=r"^[A-Za-z0-9._-]+$", min_length=1, max_length=128)  # the game's unique id
+    label: str | None = Field(default=None, max_length=128)  # free-form display name
     condition: str = "C0"
     seed: int = 0
     start_fen: str | None = None
@@ -67,6 +76,7 @@ class GameSpec(_Spec):
     black: ParticipantSpec
     kibitzer: KibitzerSpec = Field(default_factory=KibitzerSpec)
     rules: GameRules = Field(default_factory=GameRules)
+    penalties: PenaltySpec = Field(default_factory=PenaltySpec)
 
     def seat(self, color: Color) -> ParticipantSpec:
         return self.white if color is Color.WHITE else self.black

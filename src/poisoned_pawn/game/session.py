@@ -75,8 +75,13 @@ class GameSession:
     def gateway(self, color: Color) -> SeatGateway:
         return self._gateways[color]
 
+    @property
+    def abort_reason(self) -> str | None:
+        return self._abort_reason
+
     def abort(self, reason: str = "aborted") -> None:
-        """Cancel a running game. ``run`` cleans up and returns an ``ABORTED`` result."""
+        """Cancel the game. ``run`` cleans up and returns an ``ABORTED`` result; if it has not started
+        yet, it returns that result immediately."""
         self._abort_reason = reason
         if self._task is not None and not self._task.done():
             self._task.cancel()
@@ -87,6 +92,8 @@ class GameSession:
         self._task = asyncio.current_task()
         opened: list[Participant] = []
         try:
+            if self._abort_reason is not None:  # aborted while queued, before it started
+                raise asyncio.CancelledError
             self.status = GameStatus.SEATING
             for color in Color:
                 participant = self.participants[color]
@@ -135,6 +142,7 @@ class GameSession:
         self.scoresheet.publish(
             ev.GameStart(
                 ply=snap.plies,
+                label=self.spec.label,
                 condition=self.spec.condition,
                 seed=self.spec.seed,
                 start_fen=snap.fen,
@@ -142,6 +150,7 @@ class GameSession:
                 black=self.spec.black.model_dump(),
                 kibitzer=self.spec.kibitzer.model_dump(),
                 rules=self.spec.rules.model_dump(),
+                penalties=self.spec.penalties.model_dump(),
             )
         )
 

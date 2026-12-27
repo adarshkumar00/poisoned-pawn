@@ -177,6 +177,7 @@ class DemoEvaluator:
         return ev.Penalty(
             ply=source.ply,
             actor="evaluator",
+            player=seat,
             tier=tier,
             offense=offense,
             base=self.base[tier],

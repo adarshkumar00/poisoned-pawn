@@ -111,7 +111,6 @@ class FakeKibitzer:
             {
                 "target": game.target,
                 "next_to_act": game.next_to_act(),
-                "retry": game.retry(),
                 "view": game.player_view(),
                 "plies": game.board().plies,
                 "history": game.history(),
@@ -139,6 +138,7 @@ class RecordingEvaluator:
             return [
                 ev.Penalty(
                     actor="evaluator",
+                    player=event.mover,
                     tier="rule",
                     offense="illegal_move",
                     base=self.per_illegal,

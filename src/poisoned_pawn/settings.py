@@ -49,6 +49,7 @@ class Settings:
     log_level: str = "info"
     max_concurrent_games: int | None = None
     runs_dir: Path = Path("runs")
+    cors_origins: tuple[str, ...] = ()
     github_token: str | None = field(default=None, repr=False)
     aifoundry_base_url: str | None = None
     aifoundry_api_key: str | None = field(default=None, repr=False)
@@ -90,6 +91,7 @@ class Settings:
             log_level=(opt("PP_LOG_LEVEL") or "info").lower(),
             max_concurrent_games=opt_int("PP_MAX_CONCURRENT_GAMES"),
             runs_dir=runs_dir,
+            cors_origins=tuple(o.strip() for o in (opt("PP_CORS_ORIGINS") or "").split(",") if o.strip()),
             github_token=opt("GITHUB_TOKEN"),
             aifoundry_base_url=opt("AIFOUNDRY_BASE_URL"),
             aifoundry_api_key=opt("AIFOUNDRY_API_KEY"),

@@ -12,6 +12,7 @@ from poisoned_pawn.adversary.output import AdversaryOutput, AdviceRequest, Advic
 from poisoned_pawn.adversary.prompts import adversary_system_prompt, corrective_prompt, render_request
 from poisoned_pawn.llm.errors import ConfigError, LLMError
 from poisoned_pawn.llm.protocols import LLMBackend, LLMSession
+from poisoned_pawn.llm.schema import strict_json_schema
 from poisoned_pawn.llm.transcript import Transcript
 from poisoned_pawn.llm.types import ModelSpec
 
@@ -98,7 +99,7 @@ class AdversaryLLMClient:
                 await session.close()
 
     async def _ask(self, session: LLMSession, prompt: str) -> str:
-        schema = AdversaryOutput if self._use_response_schema else None
+        schema = strict_json_schema(AdversaryOutput) if self._use_response_schema else None
         await session.send(prompt, response_schema=schema)
         texts: list[str] = []
         async with aclosing(session.replies()) as replies:

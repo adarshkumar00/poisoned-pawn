@@ -71,8 +71,15 @@ def test_build_session_kwargs_native_copilot():
     assert kwargs["tools"][0].handler is None  # declaration-only
     assert kwargs["available_tools"].to_list() == ["custom:get_state"]
     assert "provider" not in kwargs
-    decision = kwargs["on_permission_request"](None, None)
-    assert type(decision).__name__ == "PermissionDecisionReject"
+    assert kwargs["tools"][0].skip_permission is True
+    from copilot.generated.session_events import PermissionRequestCustomTool
+
+    handler = kwargs["on_permission_request"]
+    assert type(handler(None, None)).__name__ == "PermissionDecisionReject"
+    ours = PermissionRequestCustomTool(tool_description="d", tool_name="get_state")
+    other = PermissionRequestCustomTool(tool_description="d", tool_name="bash")
+    assert type(handler(ours, {})).__name__ == "PermissionDecisionApproveOnce"
+    assert type(handler(other, {})).__name__ == "PermissionDecisionReject"
 
 
 def test_build_session_kwargs_byok_without_tools():

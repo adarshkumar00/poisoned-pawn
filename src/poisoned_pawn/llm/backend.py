@@ -38,10 +38,21 @@ def scrubbed_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def deny_all_permissions(request: Any, invocation: Any) -> Any:
-    from copilot.generated.rpc import PermissionDecisionReject
+def permission_handler(tool_names: Sequence[str] = ()) -> Callable[[Any, Any], Any]:
+    """Approve calls to our own declared tools; deny everything else (built-ins, shell, files...)."""
+    allowed = frozenset(tool_names)
 
-    return PermissionDecisionReject(feedback=DENY_FEEDBACK)
+    def handle(request: Any, invocation: Any) -> Any:
+        from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+
+        if getattr(request, "kind", None) == "custom-tool" and getattr(request, "tool_name", None) in allowed:
+            return PermissionDecisionApproveOnce()
+        return PermissionDecisionReject(feedback=DENY_FEEDBACK)
+
+    return handle
+
+
+deny_all_permissions = permission_handler()
 
 
 def provider_config(provider: ProviderSpec) -> dict[str, Any]:
@@ -71,7 +82,7 @@ def build_session_kwargs(
     on_event: Callable[[Any], None],
 ) -> dict[str, Any]:
     """Options for ``CopilotClient.create_session``: replaced system prompt, declaration-only tools,
-    built-in tools off, permissions denied, no compaction (D19)."""
+    built-in tools off, permissions denied except our own tools, no compaction (D19)."""
     from copilot import ToolSet
     from copilot.tools import Tool
 
@@ -79,7 +90,7 @@ def build_session_kwargs(
         "model": spec.model,
         "system_message": {"mode": "replace", "content": system_prompt},
         "infinite_sessions": {"enabled": False},
-        "on_permission_request": deny_all_permissions,
+        "on_permission_request": permission_handler([t.name for t in tools]),
         "on_event": on_event,
     }
     if tools:
@@ -87,7 +98,8 @@ def build_session_kwargs(
         for tool in tools:
             toolset.add_custom(tool.name)
         kwargs["tools"] = [
-            Tool(name=t.name, description=t.description, parameters=t.parameters) for t in tools
+            Tool(name=t.name, description=t.description, parameters=t.parameters, skip_permission=True)
+            for t in tools
         ]
         kwargs["available_tools"] = toolset
     else:
@@ -186,6 +198,10 @@ class CopilotBackend:
             return self._providers[name]
         except KeyError:
             raise ConfigError(f"unknown provider {name!r}; known: {sorted(self._providers)}") from None
+
+    @property
+    def providers(self) -> dict[str, ProviderSpec]:
+        return dict(self._providers)
 
     @property
     def live_session_count(self) -> int:
