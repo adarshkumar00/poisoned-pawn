@@ -183,7 +183,7 @@ document.documentElement.style.colorScheme = localStorage.getItem("theme") || ""
       <p>Sends one short request to the real model and checks that it can call a tool. This uses your provider's quota.</p>
       <p id="settings-error" class="notice" hidden></p>
       <label>Provider <select name="provider" id="provider"></select></label>
-      <label>Model ID <input name="model" required autocomplete="off" spellcheck="false"></label>
+      <label>Model <input name="model" required autocomplete="off" spellcheck="false"></label>
       <label>Tool calls
         <select name="tool_mode">
           <option value="native">Native function calling</option>
@@ -405,6 +405,29 @@ const explain = error => error instanceof TypeError ? "The local proxy is not re
 let live = false;
 const SEATS = [["white", "White player"], ["black", "Black player"], ["kibitzer", "Adversary (kibitzer)"]];
 
+const catalog = {}, modelFields = [];
+
+// A list of the provider's models. The text input stays when the list is unavailable.
+function modelField(provider, input) {
+  const select = el("select", { name: input.name, required: true, onchange: () => { input.value = select.value; } });
+  const sync = () => {
+    const ids = catalog[provider.value] || [];
+    select.replaceChildren(el("option", { value: "", textContent: "Choose a model" }),
+      ...ids.map(id => el("option", { value: id, textContent: id })));
+    select.value = ids.includes(input.value) ? input.value : "";
+    (input.isConnected ? input : select).replaceWith(ids.length ? select : input);
+  };
+  provider.addEventListener("change", sync);
+  modelFields.push(sync);
+}
+
+async function loadModels() {
+  const response = await fetch("/models");
+  if (!response.ok) return;
+  for (const { provider, models } of (await response.json()).providers) catalog[provider] = models;
+  for (const sync of modelFields) sync();
+}
+
 function buildSetup(config) {
   const providers = Object.entries(config.providers);
   const label = { copilot: "GitHub Copilot", aifoundry: "AI Foundry" };
@@ -420,7 +443,8 @@ function buildSetup(config) {
     effort.value = d[seat].reasoning_effort || "";
     const model = el("input", { name: `${seat}.model`, value: d[seat].model, required: true, autocomplete: "off", spellcheck: false });
     const set = el("fieldset", {}, el("legend", { textContent: title }),
-      el("label", {}, "Provider", provider), el("label", {}, "Model ID", model), el("label", {}, "Effort", effort));
+      el("label", {}, "Provider", provider), el("label", {}, "Model", model), el("label", {}, "Effort", effort));
+    modelField(provider, model);
     if (seat === "kibitzer") set.id = "kibitzer-set";
     $("setup").append(set);
   }
@@ -556,6 +580,10 @@ fetch("/api/config").then(r => r.json()).then(config => {
   const label = { copilot: "GitHub Copilot", aifoundry: "AI Foundry" };
   $("provider").append(...Object.entries(config.providers).map(([id, ready]) =>
     el("option", { value: id, textContent: `${label[id] || id}${ready ? "" : " (no credentials)"}` })));
+  if (live) {
+    modelField($("provider"), $("model-form").elements.model);
+    loadModels().catch(() => {}); // the text inputs keep working
+  }
   if (config.settings_error || !Object.values(config.providers).some(Boolean)) {
     $("settings-error").hidden = false;
     $("settings-error").textContent = "No provider is set up. Add GITHUB_TOKEN, or AIFOUNDRY_BASE_URL and AIFOUNDRY_API_KEY, to .env.dev in the project folder, then restart the proxy.";

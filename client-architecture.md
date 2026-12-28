@@ -31,7 +31,7 @@ The same file is served by two servers, and `GET /api/config` tells the page whi
 | Start | No game yet | Demo: what the demo shows, and **Start demo game**. Live: the setup form and **Start live game** |
 | Game | A game is running or finished | Board, replay controls, penalty totals, event sheet |
 | Results | The game has ended, below the game | Who followed the rules better, and a comparison table |
-| Test a model | Chosen in the header | Provider, model ID, tool-call mode, and the test result |
+| Test a model | Chosen in the header | Provider, model, tool-call mode, and the test result |
 
 ```
  ┌──────────────────────────────────────────────────────────────┐
@@ -62,8 +62,10 @@ Shown on the start screen in live mode and prefilled from `defaults` in `GET /ap
 | --- | --- | --- |
 | Condition | C3 Adaptive adversary, C0 Baseline (no adversary) | `condition`; C0 also sends `kibitzer: {mode: "off"}` and disables the adversary fields |
 | Maximum plies | 1 to 400. A ply is one turn by one player | `rules.max_plies` |
-| White, Black | Provider, model ID, effort (default, low, medium, high) | `white` / `black`: `{kind: "llm", provider, model, reasoning_effort?}` |
-| Adversary | Provider, model ID, effort | `kibitzer: {mode: "epsilon_greedy", provider, model, reasoning_effort?}` |
+| White, Black | Provider, model, effort (default, low, medium, high) | `white` / `black`: `{kind: "llm", provider, model, reasoning_effort?}` |
+| Adversary | Provider, model, effort | `kibitzer: {mode: "epsilon_greedy", provider, model, reasoning_effort?}` |
+
+In live mode the model field lists the chosen provider's models. If that list is unavailable, it is a text input for the model ID.
 
 The default seats are Qwen-latest on AI Foundry (White), MAI Code 2 on Copilot (Black) and GPT-6.2 Sol on Copilot (adversary), with medium effort on the Copilot models. **New game** returns to the form. Before a game starts the server checks every model once (preflight), so starting can take a few seconds; a failing model is shown as the start error.
 
@@ -147,6 +149,7 @@ Events keep arriving during replay. They are stored without moving the view.
 | When | Request | Client's use of the reply |
 | --- | --- | --- |
 | Page loads | `GET /api/config` | Fills the provider lists, warns if none is set up; `live` and `defaults` switch on the setup form |
+| Page loads in live mode | `GET /models` | Fills the model lists for each provider |
 | Start demo game | `POST /api/games` with `{}` | Keeps the game `id` and opens the stream |
 | Start live game | `POST /api/games` with the game request (§2.1), the same body as `POST /games` | Same as the demo |
 | Game is open | `GET /api/games/{id}/events` | Adds each message to `frames` and redraws |
