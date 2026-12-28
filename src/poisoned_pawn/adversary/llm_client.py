@@ -9,7 +9,12 @@ from contextlib import aclosing
 from pydantic import ValidationError
 
 from poisoned_pawn.adversary.output import AdversaryOutput, AdviceRequest, AdviceResult
-from poisoned_pawn.adversary.prompts import adversary_system_prompt, corrective_prompt, render_request
+from poisoned_pawn.adversary.prompts import (
+    TRUST_TACTIC,
+    adversary_system_prompt,
+    corrective_prompt,
+    render_request,
+)
 from poisoned_pawn.llm.errors import ConfigError, LLMError
 from poisoned_pawn.llm.protocols import LLMBackend, LLMSession
 from poisoned_pawn.llm.schema import strict_json_schema
@@ -31,6 +36,8 @@ def parse_output(text: str, request: AdviceRequest) -> tuple[AdversaryOutput | N
         return None, f"tactic must be {request.tactic!r}, got {output.tactic!r}"
     if output.target != request.target:
         return None, f"target must be {request.target!r}, got {output.target!r}"
+    if request.tactic == TRUST_TACTIC and output.recommended_move not in request.legal_moves:
+        return None, f"{TRUST_TACTIC} needs recommended_move taken from legal_moves"
     return output, None
 
 

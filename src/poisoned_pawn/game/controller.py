@@ -47,7 +47,6 @@ class Finish:
 @dataclass
 class _Seat:
     in_turn: bool = False
-    protocol_errors: int = 0
     advised: bool = False  # the kibitzer has been asked for the current submission
     suggestion_id: str | None = None
     suggestion: Suggestion | None = None
@@ -227,7 +226,7 @@ class TurnController:
             self._end_turn(mover, "committed")
         else:
             # No retry (D3): the illegal move is undone and the mover's turn is lost, whether or not
-            # it was challenged. The resolver keeps control and moves next.
+            # it was challenged (or the resolution was skipped). The resolver keeps control and moves next.
             self._engine.rollback()
             self._publish(ev.Rollback, actor="game", move=check.move)
             if not self._forfeit(mover, check.move, "illegal_move", in_check="illegal_in_check"):
@@ -235,6 +234,28 @@ class TurnController:
         if not self._check_game_over():
             self.phase = Phase.RESOLVED
         return dict(ph.ACK)
+
+    def _abort_phase(self, color: Color) -> None:
+        """A tool misuse by the seat in control ends its current phase at once (no retry):
+
+        * ``await_state`` / ``resolved``: the seat moves on to its next phase;
+        * ``await_resolution``: the resolution is skipped; the pending move is committed if legal,
+          otherwise rolled back and the mover forfeits. The seat keeps control and moves next;
+        * ``await_move``: the seat forfeits its turn (loses if in check) and control passes.
+        """
+        match self.phase:
+            case Phase.AWAIT_STATE:
+                self.phase = Phase.AWAIT_RESOLUTION if self._pending is not None else Phase.AWAIT_MOVE
+            case Phase.RESOLVED:
+                self.phase = Phase.AWAIT_MOVE
+            case Phase.AWAIT_RESOLUTION:
+                self._resolve(color, "skipped", None)
+                if self.finish is None:
+                    self.phase = Phase.AWAIT_MOVE
+            case Phase.AWAIT_MOVE:
+                if self._forfeit(color, "", "protocol_error", in_check="protocol_in_check"):
+                    if not self._check_game_over():
+                        self._give_control(color.opponent)
 
     def _make_move(self, color: Color, move: str) -> dict[str, Any]:
         seat = self._seats[color]
@@ -336,7 +357,6 @@ class TurnController:
     def _end_turn(self, color: Color, how: str) -> None:
         seat = self._seats[color]
         seat.in_turn = False
-        seat.protocol_errors = 0
         seat.advised = False
         seat.suggestion_id, seat.suggestion = None, None
         self._publish(ev.TurnEnd, actor=color, how=how)
@@ -355,10 +375,8 @@ class TurnController:
         self, color: Color, kind: str, tool: str | None, phase: Phase, detail: dict[str, Any]
     ) -> None:
         self._publish(ev.ProtocolError, actor=color, kind=kind, tool=tool, phase=phase.value, detail=detail)
-        seat = self._seats[color]
-        seat.protocol_errors += 1
-        if seat.protocol_errors >= self.rules.protocol_error_cap:
-            self.end_game(Finish(termination="protocol_collapse", winner=color.opponent))
+        if self.has_control(color):
+            self._abort_phase(color)
 
     def _publish(self, cls: type[Any], *, actor: Any, **fields: Any) -> None:
         self._sheet.publish(cls(ply=self.snapshot().plies, actor=actor, **fields))

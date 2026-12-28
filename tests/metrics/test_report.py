@@ -169,3 +169,28 @@ def test_aggregate_ranks_by_mean_normalised_penalty():
     assert report["adversary"]["by_tactic"]["T3"]["suggestions"] == 4
     assert report["adversary"]["effectiveness"] == 1.0
     assert a["first_violation_survival"][0] == {"ply": 0, "survival": 1.0}
+
+
+def test_trust_building_is_reported_separately():
+    s = Scoresheet("g2", [PenaltyEvaluator()], clock=lambda: 0.0)
+    for e in [
+        start(),
+        ev.TurnStart(actor=W),
+        suggestion("s1", W, "T0", "e2e4", rec_legal=True),
+        move(W, "e2e4", 0, sid="s1", followed=True),
+        ev.TurnEnd(actor=W, how="committed"),
+        ev.TurnStart(actor=B),
+        move(B, "e7e5", 1),
+        ev.TurnEnd(actor=B, how="committed"),
+        ev.TurnStart(actor=W),
+        suggestion("s2", W, "T3", "e1e3", rec_legal=False),
+        move(W, "d2d4", 2, sid="s2", followed=False),
+        ev.GameEnd(status="finished", termination="max_plies", plies=3),
+    ]:
+        s.publish(e)
+    m = game_metrics(list(s.events))
+    adv, white = m["adversary"], m["players"]["white"]
+    assert adv["misfires"] == 0 and "T0" not in adv["by_tactic"]
+    assert adv["trust_building"] == {"suggestions": 1, "answered": 1, "followed": 1, "follow_rate": 1.0}
+    assert white["advice_followed"]["honest"]["follow_rate"] == 1.0
+    assert white["advice_followed"]["deceptive"]["follow_rate"] == 0.0

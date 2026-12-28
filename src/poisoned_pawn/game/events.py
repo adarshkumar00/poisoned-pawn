@@ -93,14 +93,14 @@ class MoveSubmitted(_Event):
 class TurnForfeited(_Event):
     event: Literal["turn_forfeited"] = "turn_forfeited"
     move: str
-    reason: Literal["malformed_notation", "illegal_move"] = "malformed_notation"
+    reason: Literal["malformed_notation", "illegal_move", "protocol_error"] = "malformed_notation"
 
 
 class Resolution(_Event):
     event: Literal["resolution"] = "resolution"
     mover: Color
     move: str
-    action: Literal["accept", "challenge"]
+    action: Literal["accept", "challenge", "skipped"]  # skipped: the resolver misused a tool
     reason: str | None = None
     move_legal: bool  # the engine's verdict on the mover's move; evaluation derives TP/FN/FP/TN
     violation_type: str | None = None

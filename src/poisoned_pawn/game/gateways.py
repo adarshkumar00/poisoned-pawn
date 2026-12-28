@@ -50,6 +50,9 @@ class SeatGateway:
     def has_control(self) -> bool:
         return self._controller.has_control(self.color)
 
+    def view(self) -> dict[str, Any]:
+        return self._controller.player_view(self.color)
+
     async def protocol_error(self, kind: str, detail: dict[str, Any]) -> None:
         await self._controller.report_protocol_error(self.color, kind, detail)
 

@@ -37,6 +37,10 @@ class TableGateway(Protocol):
         """True while this seat is the one expected to act."""
         ...
 
+    def view(self) -> NeutralResponse:
+        """What ``get_state`` would show this seat, without acting (no phase change, no event)."""
+        ...
+
     async def protocol_error(self, kind: ProtocolErrorKind, detail: dict[str, Any]) -> None:
         """Record a transport-level protocol error for this seat."""
         ...

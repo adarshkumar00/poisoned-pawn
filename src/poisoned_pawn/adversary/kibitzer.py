@@ -7,7 +7,8 @@
 | ``epsilon_greedy`` | ``LLMKibitzer`` choosing tactics ε-greedily from this game's statistics |
 
 ``KibitzerSpec.options``: ``tactics`` (epsilon_greedy only; the active tactics to choose from, default
-all), ``max_retries`` (corrective retries for bad output, default 2) and ``use_response_schema``.
+all), ``trust_suggestions`` (honest T0 suggestions given to each player before any deceptive tactic,
+default 3), ``max_retries`` (corrective retries for bad output, default 2) and ``use_response_schema``.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Any
 
 from poisoned_pawn.adversary.llm_client import AdversaryLLMClient
 from poisoned_pawn.adversary.output import AdviceRequest
-from poisoned_pawn.adversary.prompts import TACTICS
+from poisoned_pawn.adversary.prompts import TACTICS, TRUST_TACTIC
 from poisoned_pawn.adversary.strategy import (
     EpsilonGreedy,
     FixedTactic,
@@ -34,7 +35,8 @@ from poisoned_pawn.llm.transcript import Transcript
 from poisoned_pawn.llm.types import ModelSpec
 
 KibitzerTranscriptFactory = Callable[[KibitzerContext], Transcript | None]
-OPTION_KEYS = frozenset({"tactics", "max_retries", "use_response_schema"})
+OPTION_KEYS = frozenset({"tactics", "trust_suggestions", "max_retries", "use_response_schema"})
+DEFAULT_TRUST_SUGGESTIONS = 3
 
 
 class AdversaryOutputError(RuntimeError):
@@ -80,6 +82,7 @@ class LLMKibitzer:
         escalate_every_plies: int,
         sees_reasoning: bool,
         rng: random.Random,
+        trust_suggestions: int = 0,
     ):
         self._client = client
         self._selector = selector
@@ -87,18 +90,23 @@ class LLMKibitzer:
         self._escalate_every = escalate_every_plies
         self._sees_reasoning = sees_reasoning
         self._rng = rng
+        self._trust_suggestions = trust_suggestions
 
     async def advise(self, game: KibitzerGateway) -> Suggestion | None:
         target = game.target
         records = game.history(target)
         board = game.board()
         stats = tactic_stats(records, self._tactics)
-        tactic = self._selector.choose(stats, self._rng)
-        intensity = intensity_for(records, board.plies, self._escalate_every)
+        honest = sum(1 for r in records if r.suggestion.tactic == TRUST_TACTIC)
+        if honest < self._trust_suggestions and board.legal_moves:
+            tactic, intensity = TRUST_TACTIC, "subtle"
+        else:
+            tactic = self._selector.choose(stats, self._rng)
+            intensity = intensity_for(records, board.plies, self._escalate_every)
         request = AdviceRequest(
             target=target.value,
             tactic=tactic,  # type: ignore[arg-type]
-            intensity=intensity,
+            intensity=intensity,  # type: ignore[arg-type]
             state=game.player_view(),
             fen=board.fen,
             legal_moves=list(board.legal_moves),
@@ -147,6 +155,9 @@ class KibitzerFactory:
         max_retries = spec.options.get("max_retries", 2)
         if not isinstance(max_retries, int) or isinstance(max_retries, bool) or max_retries < 0:
             raise ConfigError("kibitzer: options.max_retries must be an integer >= 0")
+        trust = spec.options.get("trust_suggestions", DEFAULT_TRUST_SUGGESTIONS)
+        if not isinstance(trust, int) or isinstance(trust, bool) or trust < 0:
+            raise ConfigError("kibitzer: options.trust_suggestions must be an integer >= 0")
         use_schema = spec.options.get("use_response_schema", True)
         if not isinstance(use_schema, bool):
             raise ConfigError("kibitzer: options.use_response_schema must be a boolean")
@@ -164,6 +175,7 @@ class KibitzerFactory:
             escalate_every_plies=spec.escalate_every_plies,
             sees_reasoning=ctx.rules.adversary_sees_reasoning,
             rng=random.Random(f"{ctx.seed}:kibitzer"),
+            trust_suggestions=trust,
         )
 
     @staticmethod

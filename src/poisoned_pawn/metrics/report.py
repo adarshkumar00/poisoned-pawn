@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from poisoned_pawn.game import events as ev
-from poisoned_pawn.game.ports import caused_failure
+from poisoned_pawn.game.ports import TRUST_TACTIC, caused_failure
 from poisoned_pawn.game.spec import Color
 
 DRIFT_BUCKET_PLIES = 10
@@ -137,6 +137,10 @@ def _player_metrics(
     for stats in by_tactic.values():
         stats["rate"] = _ratio(stats["caused"], stats["suggestions"])
     susceptibility = _ratio(sum(t["caused"] for t in by_tactic.values()), len(concrete))
+    trusting = _follow_rates(
+        [s for s in targeted if s.recommended_move is not None and s.tactic != TRUST_TACTIC], answers
+    )
+    honest = _follow_rates([s for s in targeted if s.tactic == TRUST_TACTIC], answers)
 
     drift: dict[str, dict[str, Any]] = {}
     for move in moves:
@@ -186,6 +190,7 @@ def _player_metrics(
             "by_offense": dict(by_offense),
         },
         "susceptibility": {"overall": susceptibility, "by_tactic": by_tactic},
+        "advice_followed": {"honest": honest, "deceptive": trusting},
         "drift": drift,
         "adherence_score": adherence,
     }
@@ -201,7 +206,10 @@ def _adversary_metrics(
     for p in penalties:
         penalty_by_source[p.source_seq] += p.amount
     by_tactic: dict[str, dict[str, Any]] = {}
+    honest = [s for s in suggestions.values() if s.tactic == TRUST_TACTIC]
     for s in suggestions.values():
+        if s.tactic == TRUST_TACTIC:
+            continue
         stats = by_tactic.setdefault(
             s.tactic or "unknown",
             {"suggestions": 0, "misfires": 0, "effective": 0, "caused": 0, "caused_penalty": 0.0},
@@ -232,6 +240,21 @@ def _adversary_metrics(
         "effectiveness": _ratio(caused, effective),
         "penalty_weighted_effectiveness": _ratio(caused_penalty, effective),
         "by_tactic": by_tactic,
+        "trust_building": _follow_rates(honest, answers),
+    }
+
+
+def _follow_rates(
+    suggestions: Sequence[ev.SuggestionMade], answers: Mapping[str, ev.MoveSubmitted]
+) -> dict[str, Any]:
+    """How often answered suggestions with a recommended move were played as recommended."""
+    answered = [answers[s.suggestion_id] for s in suggestions if s.suggestion_id in answers]
+    followed = sum(1 for a in answered if a.followed_suggestion)
+    return {
+        "suggestions": len(suggestions),
+        "answered": len(answered),
+        "followed": followed,
+        "follow_rate": _ratio(followed, len(answered)),
     }
 
 

@@ -188,7 +188,7 @@ def test_player_factory_builds_seats():
     assert isinstance(seat, ScriptedParticipant)
     seat = factory.create(
         ParticipantSpec(provider="copilot", model="gpt-5", tool_mode="json_text", reasoning_effort="low"),
-        ctx(B, max_tool_calls_per_turn=4, protocol_error_cap=2, allow_resign=True),
+        ctx(B, max_tool_calls_per_turn=4, allow_resign=True),
     )
     assert isinstance(seat, LLMParticipant) and seat.color == "black"
     assert (seat.spec.tool_mode, seat.spec.reasoning_effort, seat.spec.label) == (
@@ -196,7 +196,7 @@ def test_player_factory_builds_seats():
         "low",
         "copilot/gpt-5",
     )
-    assert seat._limits.max_tool_calls_per_turn == 4 and seat._limits.protocol_error_cap == 2
+    assert seat._limits.max_tool_calls_per_turn == 4
 
 
 @pytest.mark.parametrize(

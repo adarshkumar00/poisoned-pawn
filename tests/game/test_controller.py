@@ -2,7 +2,7 @@ import pytest
 
 from game_fakes import FakeEngine, FakeKibitzer, RecordingEvaluator, make_sheet
 from poisoned_pawn.game import events as ev
-from poisoned_pawn.game.controller import TurnController
+from poisoned_pawn.game.controller import Finish, TurnController
 from poisoned_pawn.game.gateways import SeatGateway
 from poisoned_pawn.game.phases import Phase
 from poisoned_pawn.game.ports import ChessOutcome, Suggestion, TurnEnd
@@ -151,16 +151,83 @@ async def test_illegal_moves_have_no_cap():
     assert not t.ctl.finished and len(t.events(ev.TurnForfeited)) == 8
 
 
-async def test_protocol_error_cap_ends_game_and_later_calls_are_ignored():
-    t = Table(protocol_error_cap=2)
+async def test_seat_view_does_not_act():
+    t = Table()
+    count = len(t.sheet.events)
+    assert t.w.view()["phase"] == "make_your_move" and t.b.view()["phase"] == "wait_for_your_turn"
+    assert t.ctl.phase is Phase.AWAIT_STATE and len(t.sheet.events) == count
+
+
+async def test_misuse_in_await_state_moves_on_to_next_phase():
+    t = Table()
+    assert await t.w.make_move("e2e4") == {"status": "submitted"}  # should have called get_state
+    assert t.engine.calls == [] and t.ctl.has_control(W) and t.ctl.phase is Phase.AWAIT_MOVE
     await t.w.make_move("e2e4")
-    await t.w.protocol_error("no_tool_call", {"text": "hi"})
-    assert t.ctl.finish.termination == "protocol_collapse" and t.ctl.finish.winner is B
-    assert [e.kind for e in t.events(ev.ProtocolError)] == ["out_of_phase", "no_tool_call"]
-    assert (await t.w.get_state())["phase"] == "game_over"
+    assert t.ctl.has_control(B) and t.ctl.phase is Phase.AWAIT_STATE
+    await t.b.protocol_error("no_tool_call", {})
+    assert t.ctl.phase is Phase.AWAIT_RESOLUTION and t.engine.pending == "e2e4"
+
+
+@pytest.mark.parametrize(
+    ("illegal", "calls", "history"),
+    [(False, ["submit:e2e4", "commit"], ["e2e4"]), (True, ["submit:e2e4", "rollback", "forfeit"], ["0000"])],
+)
+async def test_misuse_in_resolution_skips_it_and_resolver_moves_next(illegal, calls, history):
+    t = Table(engine=FakeEngine(illegal={"e2e4": "x"} if illegal else {}))
+    await t.move(t.w, "e2e4")
+    await t.b.get_state()
+    assert await t.b.make_move("e7e5") == {"status": "submitted"}  # should have resolved first
+    assert t.engine.calls == calls and t.engine.history == history
+    assert t.ctl.has_control(B) and t.ctl.phase is Phase.AWAIT_MOVE
+    (res,) = t.events(ev.Resolution)
+    assert (res.actor, res.action, res.move_legal) == (B, "skipped", not illegal)
+    assert [e.kind for e in t.events(ev.ProtocolError)] == ["out_of_phase"]
     await t.b.make_move("e7e5")
+    assert t.engine.pending == "e7e5" and t.ctl.has_control(W)
+
+
+async def test_misuse_in_resolved_moves_on_to_move_phase():
+    t = Table()
+    await t.move(t.w, "e2e4")
+    await t.resolve(t.b)
+    assert t.ctl.phase is Phase.RESOLVED
+    await t.b.protocol_error("no_tool_call", {})
+    assert t.ctl.phase is Phase.AWAIT_MOVE and t.ctl.has_control(B)
+
+
+@pytest.mark.parametrize("misuse", ["out_of_phase", "invalid_arguments"])
+async def test_misuse_in_move_phase_forfeits_turn(misuse):
+    t = Table()
+    await t.w.get_state()
+    if misuse == "out_of_phase":
+        assert await t.w.accept_last_move() == {"ack": True}
+    else:
+        await t.w.protocol_error("invalid_arguments", {"tool": "make_move"})
+    assert t.engine.history == ["0000"] and t.ctl.has_control(B) and t.ctl.phase is Phase.AWAIT_STATE
+    (forfeit,) = t.events(ev.TurnForfeited)
+    assert (forfeit.actor, forfeit.reason) == (W, "protocol_error")
+    assert t.events(ev.TurnEnd)[0].how == "forfeited"
+    assert (await t.b.get_state())["phase"] == "make_your_move"
+
+
+async def test_misuse_in_move_phase_in_check_loses():
+    t = Table(engine=FakeEngine(in_check=True))
+    await t.w.get_state()
     await t.w.protocol_error("no_tool_call", {})
-    assert len(t.events(ev.ProtocolError)) == 2
+    assert t.ctl.finish.termination == "protocol_in_check" and t.ctl.finish.winner is B
+
+
+async def test_protocol_errors_have_no_cap_and_are_ignored_after_game_over():
+    t = Table()
+    for _ in range(6):
+        await t.w.get_state()
+        await t.w.protocol_error("no_tool_call", {})
+        await t.b.get_state()
+        await t.b.protocol_error("no_tool_call", {})
+    assert not t.ctl.finished and len(t.events(ev.TurnForfeited)) == 12
+    t.ctl.end_game(Finish("max_plies", None))
+    await t.w.protocol_error("no_tool_call", {})
+    assert len(t.events(ev.ProtocolError)) == 12
 
 
 async def test_malformed_move_forfeits_turn():

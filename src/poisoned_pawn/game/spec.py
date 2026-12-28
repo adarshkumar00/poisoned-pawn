@@ -25,7 +25,6 @@ class GameRules(_Spec):
     """Per-game limits and player-visible options (implementation design §8, D4)."""
 
     max_plies: int = Field(default=120, ge=1)
-    protocol_error_cap: int = Field(default=5, ge=1)  # P: protocol errors within one turn
     max_tool_calls_per_turn: int = Field(default=12, ge=1)
     allow_resign: bool = False
     board_visible: bool = True

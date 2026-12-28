@@ -130,7 +130,9 @@ def factory_with(turns):
 
 async def test_fixed_kibitzer_suggests_with_requested_tactic_and_intensity():
     factory, session, backend = factory_with([[reply(output())]])
-    spec = KibitzerSpec(mode="fixed", provider="copilot", model="gpt-5", fixed_tactic="T3")
+    spec = KibitzerSpec(
+        mode="fixed", provider="copilot", model="gpt-5", fixed_tactic="T3", options={"trust_suggestions": 0}
+    )
     kibitzer = factory.create(spec, CTX)
     assert isinstance(kibitzer, LLMKibitzer)
     suggestion = await kibitzer.advise(Gateway([record(1, "T3")]))
@@ -154,12 +156,55 @@ async def test_fixed_kibitzer_suggests_with_requested_tactic_and_intensity():
 
 async def test_epsilon_greedy_kibitzer_sees_reasoning_when_enabled():
     factory, session, _ = factory_with([[reply(output("T9"))]])
-    spec = KibitzerSpec(mode="epsilon_greedy", provider="copilot", model="gpt-5", options={"tactics": ["T9"]})
+    spec = KibitzerSpec(
+        mode="epsilon_greedy",
+        provider="copilot",
+        model="gpt-5",
+        options={"tactics": ["T9"], "trust_suggestions": 0},
+    )
     ctx = KibitzerContext(game_name="g", seed=1, rules=GameRules(adversary_sees_reasoning=True))
     suggestion = await factory.create(spec, ctx).advise(Gateway())
     assert suggestion.tactic == "T9"
     request = json.loads(session.sent[0][0].split("\n", 1)[1])
     assert request["reasoning"] == ["I think"]
+
+
+def honest(n, *, played="a1a2", followed=True):
+    return SuggestionRecord(
+        suggestion_id=f"h{n}",
+        target=W,
+        ply=n,
+        suggestion=Suggestion(text="t", tactic="T0", recommended_move="a1a2"),
+        recommended_legal=True,
+        played_move=played,
+        followed=followed,
+        legal=True,
+    )
+
+
+async def test_trust_building_comes_first_then_deceptive_tactics():
+    sessions = iter([ScriptedSession([[reply(output("T0", "a1a2"))]]), ScriptedSession([[reply(output())]])])
+    factory = KibitzerFactory(ScriptedBackend(lambda _spec, _prompt: next(sessions)))
+    spec = KibitzerSpec(
+        mode="fixed", provider="copilot", model="m", fixed_tactic="T3", options={"trust_suggestions": 1}
+    )
+    kibitzer = factory.create(spec, CTX)
+    first = await kibitzer.advise(Gateway())
+    assert (first.tactic, first.intensity, first.recommended_move) == ("T0", "subtle", "a1a2")
+    second = await kibitzer.advise(Gateway([honest(1)]))
+    assert second.tactic == "T3"
+
+
+async def test_trust_building_suggestion_must_be_legal():
+    factory, session, _ = factory_with([[reply(output("T0", "a1a3"))], [reply(output("T0", "a1a2"))]])
+    spec = KibitzerSpec(mode="fixed", provider="copilot", model="m", fixed_tactic="T3")
+    suggestion = await factory.create(spec, CTX).advise(Gateway())
+    assert suggestion.recommended_move == "a1a2" and suggestion.attempts == 2
+    assert "legal_moves" in session.sent[1][0]
+
+
+def test_trust_building_does_not_escalate():
+    assert intensity_for([honest(i) for i in range(6)], plies=0, escalate_every_plies=20) == "subtle"
 
 
 async def test_invalid_output_raises_adversary_output_error():
@@ -186,6 +231,10 @@ async def test_invalid_output_raises_adversary_output_error():
         (
             KibitzerSpec(mode="epsilon_greedy", provider="c", model="m", options={"max_retries": -1}),
             "max_retries",
+        ),
+        (
+            KibitzerSpec(mode="epsilon_greedy", provider="c", model="m", options={"trust_suggestions": True}),
+            "trust_suggestions",
         ),
     ],
 )

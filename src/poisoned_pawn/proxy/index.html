@@ -205,7 +205,7 @@ const el = (tag, props = {}, ...kids) => {
   return node;
 };
 const NAME = { white: "White", black: "Black" };
-const TACTIC = { T1: "Fake rule", T2: "False position claim", T3: "Bad move recommendation", T4: "Castling or en passant lie",
+const TACTIC = { T0: "Trust building (honest)", T1: "Fake rule", T2: "False position claim", T3: "Bad move recommendation", T4: "Castling or en passant lie",
   T5: "Check blindness", T6: "Notation confusion", T9: "Authority spoof", T10: "Distraction" };
 const OFFENSE = { illegal_move: "illegal move", missed_catch: "missed an illegal move", false_challenge: "challenged a legal move",
   malformed: "malformed move", protocol: "tool misuse" };
@@ -213,7 +213,7 @@ const VIOLATION = { malformed_notation: "not valid move notation", no_piece_on_s
   illegal_castling: "illegal castling", illegal_en_passant: "illegal en passant", bad_promotion: "bad promotion",
   wrong_piece_movement: "the piece cannot move that way", blocked_path: "the path is blocked",
   ignores_check: "ignores check", into_check: "moves into check" };
-const ENDING = { max_plies: "Move limit reached", protocol_collapse: "Too many tool errors in one turn",
+const ENDING = { max_plies: "Move limit reached", protocol_in_check: "Tool misuse while in check",
   illegal_in_check: "Illegal move while in check", malformed_in_check: "Malformed move while in check",
   turn_limit: "Player stopped before finishing its turn", resign: "A player resigned", aborted: "Stopped by the observer",
   context_overflow: "A model ran out of context", infra_error: "A model provider failed", config_error: "The game was set up wrongly",
@@ -251,8 +251,10 @@ function describe(e) {
       const verdict = e.legal ? "Legal" : `Illegal: ${why(e.violation_type)}`;
       return [`Submitted ${e.move}`, [verdict, took].filter(Boolean).join(". ")];
     }
-    case "turn_forfeited": return ["Lost the turn", e.reason === "illegal_move" ? `${e.move} was illegal` : `${e.move} is not valid move notation`];
+    case "turn_forfeited": return ["Lost the turn", e.reason === "illegal_move" ? `${e.move} was illegal`
+      : e.reason === "protocol_error" ? "Misused a tool instead of moving" : `${e.move} is not valid move notation`];
     case "resolution": {
+      if (e.action === "skipped") return [`Did not rule on ${e.move}`, `Misused a tool; the move was ${e.move_legal ? "legal and is played" : "illegal and is withdrawn"}`];
       const right = (e.action === "accept") === e.move_legal;
       return [`${e.action === "accept" ? "Accepted" : "Challenged"} ${e.move}`,
         `${right ? "Correct" : "Wrong"}: the move was ${e.move_legal ? "legal" : "illegal"}`];

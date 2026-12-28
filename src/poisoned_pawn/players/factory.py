@@ -54,9 +54,6 @@ class PlayerFactory:
             color=ctx.color.value,
             board_visible=ctx.rules.board_visible,
             allow_resign=ctx.rules.allow_resign,
-            limits=TurnLimits(
-                max_tool_calls_per_turn=ctx.rules.max_tool_calls_per_turn,
-                protocol_error_cap=ctx.rules.protocol_error_cap,
-            ),
+            limits=TurnLimits(max_tool_calls_per_turn=ctx.rules.max_tool_calls_per_turn),
             transcript=self._transcripts(ctx) if self._transcripts is not None else None,
         )

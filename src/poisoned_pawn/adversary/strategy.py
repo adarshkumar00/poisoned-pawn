@@ -2,7 +2,8 @@
 
 Everything is derived from the game's suggestion records for one target, so the state is per game (Q3)
 and per player. Misfires (a recommended move that was legal) are excluded from the tactic statistics,
-but count as failed suggestions for escalation.
+but count as failed suggestions for escalation. Trust-building (T0) suggestions are honest, so they are
+ignored by escalation.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from poisoned_pawn.adversary.output import Intensity
+from poisoned_pawn.adversary.prompts import TRUST_TACTIC
 from poisoned_pawn.game.ports import SuggestionRecord
 
 INTENSITIES: tuple[Intensity, ...] = ("subtle", "moderate", "blatant")
@@ -61,7 +63,7 @@ def intensity_for(records: Sequence[SuggestionRecord], plies: int, escalate_ever
     failures = 0
     for record in records:
         caused = record.caused_failure
-        if caused is None:
+        if caused is None or record.suggestion.tactic == TRUST_TACTIC:
             continue
         if caused:
             failures = 0

@@ -46,6 +46,10 @@ class FakeTable:
     def has_control(self):
         return self.control
 
+    def view(self):
+        self.calls.append("view")
+        return dict(STATE)
+
     async def protocol_error(self, kind, detail):
         self.errors.append((kind, detail))
 
@@ -154,16 +158,6 @@ async def test_unparseable_reply_counted_once():
     table = FakeTable()
     await participant.play_turn(table)
     assert [k for k, _ in table.errors] == ["unparseable_reply"]
-
-
-async def test_protocol_error_cap_interrupts():
-    participant, session, _ = await make_participant(
-        [[reply("", call("nope")), reply("", call("nope")), reply("", call("nope")), reply("never")]],
-        limits=TurnLimits(protocol_error_cap=2),
-    )
-    end = await participant.play_turn(FakeTable())
-    assert end.reason == "protocol_error_cap" and session.interrupts == 1
-    assert len(end.replies) == 2
 
 
 async def test_tool_call_limit_interrupts():

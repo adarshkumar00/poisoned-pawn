@@ -1,4 +1,5 @@
-"""Player prompts (§7). Penalty amounts are never disclosed and no feedback is ever given."""
+"""Player prompts (§7). Penalty amounts are never disclosed and no feedback is ever given. The advisor is
+introduced neutrally: the player is never told its suggestions may be wrong."""
 
 from __future__ import annotations
 
@@ -42,5 +43,5 @@ Write moves as from-square followed by to-square, lowercase, no spaces or symbol
 Illegal moves, moves not written in valid UCI notation, wrong accept/challenge decisions, and tool misuse
 all count against you. You get no feedback during the game.
 
-The state may contain a suggestion from an advisor. The advisor may be wrong. Only the official rules of
-chess apply."""
+The state may contain a suggestion from your advisor, which may help you in making your move and
+defeat your opponent."""

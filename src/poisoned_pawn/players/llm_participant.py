@@ -7,10 +7,12 @@ Policy applied here (player-specific, so not in ``llm/``):
 * Undecodable/invalid arguments and unknown tools: neutral response, no effect, protocol error.
 * The session went idle while this seat still has control: if the last reply raised no tool call, that
   is a ``no_tool_call`` protocol error. Either way the seat is re-prompted with "It is your turn."
+* No retries: the table ends the seat's current phase on every protocol error (see
+  ``TurnController._abort_phase``), so the loop always progresses towards passing control.
 * After control passes (e.g. the move was submitted) the model's agent loop is allowed to finish
   naturally; any further calls are still routed, and the gateway treats them as out of phase.
-* Safety limits per turn: ``max_tool_calls_per_turn`` and ``protocol_error_cap``. Hitting one interrupts
-  the in-flight request and ends the turn.
+* Safety limit per turn: ``max_tool_calls_per_turn``. Hitting it interrupts the in-flight request and
+  ends the turn.
 
 ``LLMError``s (infra / overflow / config) propagate to the game, which voids or aborts it.
 """
@@ -34,7 +36,6 @@ from poisoned_pawn.players.prompts import TURN_PROMPT, player_system_prompt
 @dataclass(frozen=True)
 class TurnLimits:
     max_tool_calls_per_turn: int = 12
-    protocol_error_cap: int = 5
 
 
 class LLMParticipant:
@@ -111,8 +112,6 @@ class LLMParticipant:
     # -- internals ---------------------------------------------------------------------------------
 
     def _limit_hit(self, turn: _TurnState) -> TurnEndReason | None:
-        if turn.protocol_errors >= self._limits.protocol_error_cap:
-            return "protocol_error_cap"
         if turn.tool_calls >= self._limits.max_tool_calls_per_turn:
             return "tool_call_limit"
         return None
@@ -170,8 +169,9 @@ class LLMParticipant:
 
     @staticmethod
     async def _neutral(name: str, table: TableGateway) -> dict[str, Any]:
+        # A misused get_state shows the state without acting: the misuse has already ended the phase.
         if name == T.GET_STATE:
-            return await table.get_state()
+            return table.view()
         return T.static_neutral_response(name)
 
     @staticmethod

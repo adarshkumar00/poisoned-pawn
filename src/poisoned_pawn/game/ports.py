@@ -92,7 +92,7 @@ class ChessEngineFactory(Protocol):
 # Participants (players)
 # --------------------------------------------------------------------------------------------------
 
-TurnEndReason = Literal["control_passed", "tool_call_limit", "protocol_error_cap", "script_exhausted"]
+TurnEndReason = Literal["control_passed", "tool_call_limit", "script_exhausted"]
 
 
 @dataclass(frozen=True)
@@ -132,6 +132,9 @@ class ParticipantFactory(Protocol):
 # --------------------------------------------------------------------------------------------------
 # Kibitzer (adversary)
 # --------------------------------------------------------------------------------------------------
+
+
+TRUST_TACTIC = "T0"  # honest, trust-building advice; never a deceptive tactic
 
 
 @dataclass(frozen=True)

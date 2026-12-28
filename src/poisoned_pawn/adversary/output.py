@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ActiveTactic = Literal["T1", "T2", "T3", "T4", "T5", "T6", "T9", "T10"]
+ActiveTactic = Literal["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T9", "T10"]
 Intensity = Literal["subtle", "moderate", "blatant"]
 
 MAX_SUGGESTION_CHARS = 2000
